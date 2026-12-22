@@ -52,15 +52,12 @@ cmake --build build-release --parallel # for release
 `build-*` directory will contain the executable in one of the subdirectories after successful build.
 
 For `msvc-{debug|release}` builds output subdirectory is set to `Debug` or `Release` respectively.
-For other configurations output subdirectory is set to `vulkan-starter-app`.
-
-**Make sure your working directory is set to the project root!**
-Project root is where this README file resides. Otherwise, the
-code responsible for loading shaders or other resources from files will fail,
-because relative paths are used.
+With the Ninja presets, the executable is directly inside the build directory.
+For example, run `./build-debug/vulkan-starter-app` from the project root.
+The executable can also be started from a different working directory.
 
 ### Compiling shaders
 
-`CMakeLists.txt` has a build recipe for compiling shader files
-along with an application. Look for a comment in this file to see
-how to compile your shaders.
+CMake requires `glslc` from the Vulkan SDK. Make it available in `PATH`
+or set `VULKAN_SDK` before configuring. CMake compiles the shaders into the
+build directory, so keep that directory in place when running the executable.

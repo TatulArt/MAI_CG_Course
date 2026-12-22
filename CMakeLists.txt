@@ -80,32 +80,28 @@ target_sources(${PROJECT_NAME} PRIVATE
 	${imgui_SOURCE_DIR}/imgui_demo.cpp
 )
 
-# Compile shaders
-find_program(GLSLC_FOUND glslc)
-if(GLSLC_FOUND)
-	set(_SHADER_BINARIES)
+# Compile shaders into the build directory.
+find_program(GLSLC_FOUND NAMES glslc HINTS "$ENV{VULKAN_SDK}/bin" REQUIRED)
+set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+file(MAKE_DIRECTORY "${SHADER_OUTPUT_DIR}")
 
-	macro(compile_shader SHADER_FILE)
-		set(SHADER_SOURCE ${CMAKE_SOURCE_DIR}/shaders/${SHADER_FILE})
-		set(SHADER_BINARY ${SHADER_FILE}.spv)
-		set(SHADER_BINARY_PATH ${CMAKE_SOURCE_DIR}/shaders/${SHADER_BINARY})
+macro(compile_shader SHADER_FILE)
+	set(SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER_FILE}")
+	set(SHADER_BINARY "${SHADER_OUTPUT_DIR}/${SHADER_FILE}.spv")
 
-		add_custom_command(
-			OUTPUT ${SHADER_BINARY_PATH}
-			COMMAND glslc ${SHADER_SOURCE} -o ${SHADER_BINARY_PATH}
-			DEPENDS ${SHADER_SOURCE}
-			COMMENT "Compiling ${SHADER_FILE} shader"
-		)
+	add_custom_command(
+		OUTPUT "${SHADER_BINARY}"
+		COMMAND "${GLSLC_FOUND}" "${SHADER_SOURCE}" -o "${SHADER_BINARY}"
+		DEPENDS "${SHADER_SOURCE}"
+		COMMENT "Compiling ${SHADER_FILE} shader"
+		VERBATIM
+	)
 
-		list(APPEND _SHADER_BINARIES ${SHADER_BINARY_PATH})
-	endmacro()
+	list(APPEND SHADER_BINARIES "${SHADER_BINARY}")
+endmacro()
 
-	# To compile shader file, use compile_shader function with a file name
-	# of a shader inside shaders directory. See example below:
-
-	# compile_shader(example.vert)
-	# compile_shader(example.frag)
-
-	add_custom_target(shaders DEPENDS ${_SHADER_BINARIES})
-	add_dependencies(${PROJECT_NAME} shaders)
-endif()
+compile_shader(lab1.vert)
+compile_shader(lab1.frag)
+add_custom_target(shaders DEPENDS ${SHADER_BINARIES})
+add_dependencies(${PROJECT_NAME} shaders)
+target_compile_definitions(${PROJECT_NAME} PRIVATE LAB1_SHADER_DIR="${SHADER_OUTPUT_DIR}")

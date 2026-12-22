@@ -83,12 +83,15 @@ int main() {
 		ImGui::Render();
 
 		graphics::internal::FrameData fd = graphics::internal::prepare();
-		application::render(fd);
-		graphics::internal::submitAndPresent();
+		if (fd.command_buffer == VK_NULL_HANDLE ||
+		    !application::render(fd) || !graphics::internal::submitAndPresent()) {
+			status = EXIT_FAILURE;
+			break;
+		}
 	}
 
-	application::shutdown();
 err_application_init:
+	application::shutdown();
 	graphics::internal::shutdown();
 err_graphics_init:
 	ImGui_ImplGlfw_Shutdown();
@@ -99,5 +102,5 @@ err_imgui_init:
 err_null_window:
 	glfwTerminate();
 
-	return 0;
+	return status;
 }
