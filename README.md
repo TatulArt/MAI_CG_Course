@@ -74,5 +74,20 @@ Blinn–Phong lighting. All controls are available in the same ImGui panel.
   The arrow keys also rotate the object.
 - **Camera** controls the position, orientation and perspective field of view.
   Press **P** to switch between perspective and orthographic projection.
-- **Material** and **Directional and ambient light** control the surface and
-  lighting of the same object while it rotates.
+- **Material** controls the specular highlight. Use **Directional and ambient
+  light** to adjust how the object is lit while it rotates.
+
+### Lab 3 — Texture mapping
+
+`textures/albedo.png` is the single albedo texture for the tetrahedron. CMake
+copies it into the build directory, and the program opens that copy at startup.
+The bundled [stb_image](https://raw.githubusercontent.com/nothings/stb/f0569113c93ad095470c54bf34a17b36646bbbb5/stb_image.h)
+decoder reads the PNG.
+UV coordinates are projected onto the plane of each face and scaled uniformly
+to fit the image. The fragment shader samples the image once for the ambient
+and diffuse terms of Blinn–Phong shading.
+
+The vertex buffer, index buffer, and texture use device-local Vulkan memory.
+They are uploaded once through a staging buffer. One descriptor set binds the
+dynamic uniform buffer and the combined image sampler. Its dynamic offset is
+zero for the single model.

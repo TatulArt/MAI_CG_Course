@@ -2,6 +2,7 @@
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
+layout(location = 2) in vec2 inUV;
 
 layout(set = 0, binding = 0, std140) uniform Lighting {
     mat4 viewProjection;
@@ -11,12 +12,12 @@ layout(set = 0, binding = 0, std140) uniform Lighting {
     vec4 ambient;
     vec4 lightDirection;
     vec4 lightColor;
-    vec4 albedo;
     vec4 specular;
 } lighting;
 
 layout(location = 0) out vec3 worldPosition;
 layout(location = 1) flat out vec3 worldNormal;
+layout(location = 2) out vec2 uv;
 
 void main() {
     vec4 position = lighting.model * vec4(inPosition, 1.0);
@@ -24,4 +25,5 @@ void main() {
     worldPosition = position.xyz;
     // The model matrix only rotates the object, so it also rotates its normals.
     worldNormal = mat3(lighting.model) * inNormal;
+    uv = inUV;
 }

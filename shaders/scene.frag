@@ -2,6 +2,7 @@
 
 layout(location = 0) in vec3 worldPosition;
 layout(location = 1) flat in vec3 worldNormal;
+layout(location = 2) in vec2 uv;
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 0, std140) uniform Lighting {
@@ -12,16 +13,17 @@ layout(set = 0, binding = 0, std140) uniform Lighting {
     vec4 ambient; // w is ambient intensity.
     vec4 lightDirection; // xyz points in the direction the light travels.
     vec4 lightColor; // w is directional intensity.
-    vec4 albedo; // w is shininess.
-    vec4 specular; // w is specular strength.
+    vec4 specular; // rgb includes the specular strength, w is shininess.
 } lighting;
+
+layout(set = 0, binding = 1) uniform sampler2D albedoTexture;
 
 vec3 unitVector(vec3 value) {
     return value * inversesqrt(max(dot(value, value), 1e-12));
 }
 
 void main() {
-    vec3 albedo = lighting.albedo.rgb;
+    vec3 albedo = texture(albedoTexture, uv).rgb;
     vec3 normal = normalize(worldNormal);
     vec3 lightDir = -lighting.lightDirection.xyz;
     vec3 viewDir = lighting.cameraForward.w != 0.0
@@ -31,7 +33,7 @@ void main() {
     float highlight = 0.0;
     if (diffuse > 0.0) {
         vec3 halfDir = unitVector(lightDir + viewDir);
-        highlight = pow(max(dot(normal, halfDir), 0.0), lighting.albedo.w) * lighting.specular.w;
+        highlight = pow(max(dot(normal, halfDir), 0.0), lighting.specular.w);
     }
 
     vec3 ambient = albedo * lighting.ambient.rgb * lighting.ambient.w;
