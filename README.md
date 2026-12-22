@@ -81,15 +81,23 @@ Blinn–Phong lighting. All controls are available in the same ImGui panel.
 
 ### Lab 3 — Texture mapping
 
-`textures/albedo.png` is the single albedo texture for the tetrahedron. CMake
-copies it into the build directory, and the program opens that copy at startup.
+`textures/albedo.png` (Rabbit), `textures/checker.png` and `textures/marble.png`
+are loaded at startup. Choose the active material with **Albedo texture** in the
+**Material** section. CMake copies these files into the build directory.
 The bundled [stb_image](https://raw.githubusercontent.com/nothings/stb/f0569113c93ad095470c54bf34a17b36646bbbb5/stb_image.h)
 decoder reads the PNG.
 UV coordinates are projected onto the plane of each face and scaled uniformly
-to fit the image. The fragment shader samples the image once for the ambient
-and diffuse terms of Blinn–Phong shading.
+to fit the image. The sampled color supplies the ambient and diffuse terms of
+Blinn–Phong shading.
 
 The vertex buffer, index buffer, and texture use device-local Vulkan memory.
-They are uploaded once through a staging buffer. One descriptor set binds the
-dynamic uniform buffer and the combined image sampler. Its dynamic offset is
-zero for the single model.
+They are uploaded once through a staging buffer. Each texture has a descriptor
+set binding the shared dynamic uniform buffer and its own combined image sampler.
+The dynamic offset is zero for the single model.
+
+Enable **Animated texture sampling** to mix two samples of the same image with
+different UV coordinates, moving waves, and time-dependent color modulation.
+The **Play texture animation** toggle pauses the effect independently of object
+rotation. Speed, strength, and texture scale are adjustable. The fragment shader
+receives the effect flag and its parameters through push constants. With the
+effect disabled, it samples the selected texture once with the original UVs.

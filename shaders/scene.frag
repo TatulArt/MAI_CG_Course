@@ -18,12 +18,38 @@ layout(set = 0, binding = 0, std140) uniform Lighting {
 
 layout(set = 0, binding = 1) uniform sampler2D albedoTexture;
 
+layout(push_constant) uniform Sampling {
+    float time;
+    float strength;
+    float scale;
+    uint enabled;
+} sampling;
+
+vec3 sampleAlbedo() {
+    if (sampling.enabled == 0u) {
+        return texture(albedoTexture, uv).rgb;
+    }
+
+    float time = sampling.time;
+    vec2 wave = vec2(sin(uv.y * 12.5663706 + time),
+                     cos(uv.x * 12.5663706 - time));
+    vec2 firstUV = uv * sampling.scale + 0.06 * sampling.strength * wave
+                   + vec2(0.12 * sin(time), 0.08 * cos(time));
+    vec2 secondUV = vec2(1.0 - uv.y, uv.x) * sampling.scale
+                    + vec2(0.1 * cos(time), 0.12 * sin(time));
+    vec3 first = texture(albedoTexture, firstUV).rgb;
+    vec3 second = texture(albedoTexture, secondUV).rgb;
+    float blend = sampling.strength * (0.25 + 0.25 * sin(time));
+    vec3 tint = vec3(0.75) + 0.25 * cos(vec3(0.0, 2.0943951, 4.1887902) + time);
+    return mix(first, second, blend) * mix(vec3(1.0), tint, sampling.strength);
+}
+
 vec3 unitVector(vec3 value) {
     return value * inversesqrt(max(dot(value, value), 1e-12));
 }
 
 void main() {
-    vec3 albedo = texture(albedoTexture, uv).rgb;
+    vec3 albedo = sampleAlbedo();
     vec3 normal = normalize(worldNormal);
     vec3 lightDir = -lighting.lightDirection.xyz;
     vec3 viewDir = lighting.cameraForward.w != 0.0
