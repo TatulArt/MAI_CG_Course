@@ -73,6 +73,8 @@ Blinn–Phong lighting. All controls are available in the same ImGui panel.
   orientation** clears the manual angles and the accumulated rotation.
   The arrow keys also rotate the object.
 - **Camera** controls the position, orientation and perspective field of view.
+  Use **WASD** to move relative to the camera. Hold the **left mouse button**
+  and drag on the scene outside the controls panel to look around.
   Press **P** to switch between perspective and orthographic projection.
 - **Material** controls the specular highlight. Use **Directional and ambient
   light** to adjust how the object is lit while it rotates.

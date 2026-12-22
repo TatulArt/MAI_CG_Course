@@ -212,6 +212,7 @@ double g_last_time = 0.0;
 
 std::array<float, 3> g_camera_position = {2.7f, 1.8f, 5.6f};
 std::array<float, 3> g_camera_rotation = {-16.0f, 26.0f, 0.0f};
+bool g_camera_dragging = false;
 float g_fov_deg = 45.0f;
 std::array<float, 3> g_specular_color = {1.0f, 1.0f, 1.0f};
 float g_specular_strength = 0.5f;
@@ -673,6 +674,48 @@ Vec3 forwardDirection(const Mat4& rotation) {
 	return {-rotation.m[8], -rotation.m[9], -rotation.m[10]};
 }
 
+Mat4 cameraRotation() {
+	return Mat4::rotateY(g_camera_rotation[1] * deg_to_rad) *
+	       Mat4::rotateX(g_camera_rotation[0] * deg_to_rad) *
+	       Mat4::rotateZ(g_camera_rotation[2] * deg_to_rad);
+}
+
+void updateCamera(float dt) {
+	const ImGuiIO& io = ImGui::GetIO();
+	const ImGuiViewport* viewport = ImGui::GetMainViewport();
+	const bool mouse_in_window = ImGui::IsMouseHoveringRect(
+		viewport->Pos, ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y), false);
+	const auto button = ImGuiMouseButton_Left;
+	if (io.AppFocusLost || !mouse_in_window || !ImGui::IsMouseDown(button)) {
+		g_camera_dragging = false;
+	} else if (ImGui::IsMouseClicked(button)) {
+		g_camera_dragging = !io.WantCaptureMouse;
+	} else if (g_camera_dragging && !io.WantCaptureMouse && ImGui::IsMouseDragging(button)) {
+		constexpr float degrees_per_pixel = 0.2f;
+		g_camera_rotation[0] = std::clamp(g_camera_rotation[0] - io.MouseDelta.y * degrees_per_pixel, -89.0f, 89.0f);
+		g_camera_rotation[1] = std::remainder(g_camera_rotation[1] - io.MouseDelta.x * degrees_per_pixel, 360.0f);
+	}
+
+	if (io.WantCaptureKeyboard || io.AppFocusLost) {
+		return;
+	}
+	const int forward_input = ImGui::IsKeyDown(ImGuiKey_W) - ImGui::IsKeyDown(ImGuiKey_S);
+	const int right_input = ImGui::IsKeyDown(ImGuiKey_D) - ImGui::IsKeyDown(ImGuiKey_A);
+	if (forward_input == 0 && right_input == 0) {
+		return;
+	}
+
+	const Mat4 rotation = cameraRotation();
+	const Vec3 right = {rotation.m[0], rotation.m[1], rotation.m[2]};
+	const Vec3 direction = normalize(forwardDirection(rotation) * static_cast<float>(forward_input) +
+	                                 right * static_cast<float>(right_input));
+	constexpr float move_speed = 3.0f;
+	const Vec3 delta = direction * (move_speed * dt);
+	g_camera_position[0] += delta.x;
+	g_camera_position[1] += delta.y;
+	g_camera_position[2] += delta.z;
+}
+
 Vec4 pack(const std::array<float, 3>& values, float fourth = 0.0f) {
 	return {values[0], values[1], values[2], fourth};
 }
@@ -930,7 +973,9 @@ void update(double time) {
 		}
 		if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
 			ImGui::DragFloat3("Position", g_camera_position.data(), 0.05f);
-			ImGui::SliderFloat3("Pitch / yaw / roll", g_camera_rotation.data(), -180.0f, 180.0f);
+			ImGui::SliderFloat("Pitch (deg)", &g_camera_rotation[0], -89.0f, 89.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SliderFloat2("Yaw / roll (deg)", g_camera_rotation.data() + 1, -180.0f, 180.0f);
+			ImGui::TextWrapped("WASD moves the camera. Left-drag the scene to look around.");
 			ImGui::TextUnformatted(g_perspective ? "Perspective projection" : "Orthographic projection");
 			if (g_perspective) {
 				ImGui::SliderFloat("FOV (deg)", &g_fov_deg, 20.0f, 90.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
@@ -950,6 +995,8 @@ void update(double time) {
 		}
 	}
 	ImGui::End();
+
+	updateCamera(dt);
 
 	if (!ImGui::GetIO().WantCaptureKeyboard) {
 		if (ImGui::IsKeyPressed(ImGuiKey_P, false)) {
@@ -971,9 +1018,7 @@ bool render(const graphics::internal::FrameData& fd) {
 	const float aspect = (height > 0.0f) ? (width / height) : 1.0f;
 
 	const Vec3 eye = {g_camera_position[0], g_camera_position[1], g_camera_position[2]};
-	const Mat4 camera_rotation = Mat4::rotateY(g_camera_rotation[1] * deg_to_rad) *
-	                             Mat4::rotateX(g_camera_rotation[0] * deg_to_rad) *
-	                             Mat4::rotateZ(g_camera_rotation[2] * deg_to_rad);
+	const Mat4 camera_rotation = cameraRotation();
 	const Vec3 forward = forwardDirection(camera_rotation);
 	const Vec3 up = {camera_rotation.m[4], camera_rotation.m[5], camera_rotation.m[6]};
 	const Mat4 view = Mat4::lookAt(eye, eye + forward, up);
