@@ -23,7 +23,6 @@ struct Vec3 {
 	Vec3 operator+(const Vec3& o) const { return {x + o.x, y + o.y, z + o.z}; }
 	Vec3 operator-(const Vec3& o) const { return {x - o.x, y - o.y, z - o.z}; }
 	Vec3 operator*(float s) const { return {x * s, y * s, z * s}; }
-	Vec3& operator+=(const Vec3& o) { x += o.x; y += o.y; z += o.z; return *this; }
 };
 
 float dot(const Vec3& a, const Vec3& b) {
@@ -56,22 +55,6 @@ struct Mat4 {
 	};
 
 	static Mat4 identity() { return {}; }
-
-	static Mat4 translate(const Vec3& t) {
-		Mat4 r = identity();
-		r.m[12] = t.x;
-		r.m[13] = t.y;
-		r.m[14] = t.z;
-		return r;
-	}
-
-	static Mat4 scale(const Vec3& s) {
-		Mat4 r = identity();
-		r.m[0] = s.x;
-		r.m[5] = s.y;
-		r.m[10] = s.z;
-		return r;
-	}
 
 	static Mat4 rotateX(float rad) {
 		Mat4 r = identity();
@@ -139,6 +122,7 @@ struct Mat4 {
 		r.m[10] = z_far / (z_near - z_far);
 		r.m[11] = -1.0f;
 		r.m[14] = (z_far * z_near) / (z_near - z_far);
+		r.m[15] = 0.0f;
 		return r;
 	}
 
@@ -171,96 +155,102 @@ struct Mat4 {
 
 struct Vertex {
 	Vec3 pos;
-	Vec3 color;
+	Vec3 normal;
 };
 
-struct PushConstants {
-	Mat4 mvp;
-	Vec3 tint_color;
-	uint32_t is_wireframe = 0;
+using Vec4 = std::array<float, 4>;
+
+struct alignas(16) LightingUniforms {
+	Mat4 view_projection;
+	Mat4 model;
+	Vec4 camera_position;
+	Vec4 camera_forward;
+	Vec4 ambient;
+	Vec4 light_direction;
+	Vec4 light_color;
+	Vec4 albedo;
+	Vec4 specular;
 };
 
-enum class ProjectionMode {
-	Perspective = 0,
-	Orthographic = 1,
+static_assert(sizeof(Mat4) == 64);
+static_assert(sizeof(LightingUniforms) == 240 && offsetof(LightingUniforms, camera_position) == 128);
+
+struct MappedBuffer {
+	VkBuffer buffer = VK_NULL_HANDLE;
+	VmaAllocation allocation = VK_NULL_HANDLE;
+	void* data = nullptr;
+	VkDeviceSize size = 0;
 };
 
-enum class FaceDisplayMode {
-	SolidAndEdges = 0,
-	SolidOnly = 1,
-	WireframeOnly = 2,
+struct Pipeline {
+	VkPipelineLayout layout = VK_NULL_HANDLE;
+	VkPipeline handle = VK_NULL_HANDLE;
 };
 
-// Base manual transform (DoD #2)
-std::array<float, 3> g_position = {0.0f, 0.0f, 0.0f};
-std::array<float, 3> g_rotation_deg = {0.0f, 0.0f, 0.0f};
-std::array<float, 3> g_scale = {1.0f, 1.0f, 1.0f};
+constexpr float deg_to_rad = 3.14159265358979323846f / 180.0f;
 
-// Projection mode (DoD #1)
-int g_projection_mode = static_cast<int>(ProjectionMode::Perspective);
-float g_fov_deg = 45.0f;
-float g_ortho_half_height = 3.2f;
-
-// Face display mode
-int g_face_display_mode = static_cast<int>(FaceDisplayMode::SolidAndEdges);
-
-// Trajectory & animation parameters (DoD #3)
-bool g_animation_playing = true;
-float g_animation_speed = 1.0f;
-float g_trajectory_radius = 1.1f;
-float g_trajectory_freq = 1.0f;
+bool g_perspective = true;
+std::array<float, 3> g_object_rotation = {};
+bool g_rotation_playing = true;
 float g_spin_speed_deg = 45.0f;
-float g_sim_time = 0.0f;
-double g_last_wall_time = 0.0;
-bool g_has_last_wall_time = false;
+float g_spin_angle_deg = 0.0f;
+double g_last_time = 0.0;
 
-// Tint color multiplied by procedural vertex color (DoD #4 & #5)
-float g_tint_color[3] = {1.0f, 1.0f, 1.0f};
+std::array<float, 3> g_camera_position = {2.7f, 1.8f, 5.6f};
+std::array<float, 3> g_camera_rotation = {-16.0f, 26.0f, 0.0f};
+float g_fov_deg = 45.0f;
+std::array<float, 3> g_albedo = {0.35f, 0.65f, 0.8f};
+std::array<float, 3> g_specular_color = {1.0f, 1.0f, 1.0f};
+float g_specular_strength = 0.5f;
+float g_shininess = 32.0f;
+std::array<float, 3> g_ambient_color = {1.0f, 1.0f, 1.0f};
+float g_ambient_intensity = 0.24f;
+std::array<float, 3> g_light_color = {1.0f, 1.0f, 1.0f};
+std::array<float, 2> g_light_rotation = {-30.0f, 30.0f};
+float g_light_intensity = 0.8f;
 
-// Vulkan resources for drawing the truncated tetrahedron
-VkPipelineLayout g_pipeline_layout = VK_NULL_HANDLE;
-VkPipeline g_solid_pipeline = VK_NULL_HANDLE;
-VkPipeline g_wire_pipeline = VK_NULL_HANDLE;
+Pipeline g_scene_pipeline;
+VkDescriptorSetLayout g_lighting_layout = VK_NULL_HANDLE;
+VkDescriptorPool g_lighting_pool = VK_NULL_HANDLE;
+VkDescriptorSet g_lighting_set = VK_NULL_HANDLE;
+MappedBuffer g_lighting_uniforms;
+MappedBuffer g_vertex_buffer;
+MappedBuffer g_index_buffer;
+uint32_t g_index_count = 0;
 
-VkBuffer g_vertex_buffer = VK_NULL_HANDLE;
-VmaAllocation g_vertex_allocation = VK_NULL_HANDLE;
-
-VkBuffer g_face_index_buffer = VK_NULL_HANDLE;
-VmaAllocation g_face_index_allocation = VK_NULL_HANDLE;
-uint32_t g_face_index_count = 0;
-
-VkBuffer g_edge_index_buffer = VK_NULL_HANDLE;
-VmaAllocation g_edge_index_allocation = VK_NULL_HANDLE;
-uint32_t g_edge_index_count = 0;
-
-Vec3 computeLocalVertexColor(const Vec3& pos) {
-	return {0.58f + 0.40f * pos.x, 0.58f + 0.40f * pos.y, 0.58f + 0.40f * pos.z};
-}
-
-void appendFaceTriangle(
-	uint32_t a,
-	uint32_t b,
-	uint32_t c,
+template<size_t vertex_count>
+void appendFace(
+	const std::array<uint32_t, vertex_count>& corners,
+	const std::array<Vec3, 12>& positions,
 	const Vec3& outward_hint,
-	const std::vector<Vertex>& vertices,
+	std::vector<Vertex>& vertices,
 	std::vector<uint32_t>& out_indices)
 {
-	const Vec3& origin = vertices[a].pos;
-	const Vec3 normal = cross(vertices[b].pos - origin, vertices[c].pos - origin);
-	if (dot(normal, outward_hint) < 0.0f) {
-		std::swap(b, c);
+	const Vec3 origin = positions[corners[0]];
+	const Vec3 normal = normalize(cross(positions[corners[1]] - origin, positions[corners[2]] - origin));
+	const bool reversed = dot(normal, outward_hint) < 0.0f;
+
+	// Each face gets separate vertices so the normal stays constant across it.
+	const uint32_t first = static_cast<uint32_t>(vertices.size());
+	for (uint32_t corner : corners) {
+		vertices.push_back({positions[corner], reversed ? normal * -1.0f : normal});
 	}
-	out_indices.insert(out_indices.end(), {a, b, c});
+	for (uint32_t i = 1; i + 1 < vertex_count; ++i) {
+		uint32_t second = first + i;
+		uint32_t third = second + 1;
+		if (reversed) {
+			std::swap(second, third);
+		}
+		out_indices.insert(out_indices.end(), {first, second, third});
+	}
 }
 
 void buildTruncatedTetrahedron(
 	std::vector<Vertex>& out_vertices,
-	std::vector<uint32_t>& out_face_indices,
-	std::vector<uint32_t>& out_edge_indices)
+	std::vector<uint32_t>& out_face_indices)
 {
 	out_vertices.clear();
 	out_face_indices.clear();
-	out_edge_indices.clear();
 
 	const std::array<Vec3, 4> tet = {
 		Vec3{ 1.0f,  1.0f,  1.0f},
@@ -271,19 +261,20 @@ void buildTruncatedTetrahedron(
 
 	// Each directed edge contributes the cut point nearest its starting corner.
 	std::array<std::array<uint32_t, 4>, 4> cut_indices{};
+	std::array<Vec3, 12> positions{};
+	uint32_t cut_count = 0;
 	for (size_t from = 0; from < tet.size(); ++from) {
 		for (size_t to = 0; to < tet.size(); ++to) {
 			if (from == to) {
 				continue;
 			}
 			const Vec3 pos = tet[from] * (2.0f / 3.0f) + tet[to] * (1.0f / 3.0f);
-			cut_indices[from][to] = static_cast<uint32_t>(out_vertices.size());
-			out_vertices.push_back({pos, computeLocalVertexColor(pos)});
+			cut_indices[from][to] = cut_count;
+			positions[cut_count++] = pos;
 		}
 	}
 
-	// The four cuts contribute 12 edges. The six remaining edges are the
-	// middle thirds of the original tetrahedron edges.
+	// Each cut forms a triangular face.
 	for (size_t corner = 0; corner < tet.size(); ++corner) {
 		std::array<uint32_t, 3> tri{};
 		size_t vertex = 0;
@@ -291,14 +282,9 @@ void buildTruncatedTetrahedron(
 			if (corner != other) {
 				tri[vertex++] = cut_indices[corner][other];
 			}
-			if (corner < other) {
-				out_edge_indices.insert(out_edge_indices.end(),
-				                        {cut_indices[corner][other], cut_indices[other][corner]});
-			}
 		}
 
-		appendFaceTriangle(tri[0], tri[1], tri[2], tet[corner], out_vertices, out_face_indices);
-		out_edge_indices.insert(out_edge_indices.end(), {tri[0], tri[1], tri[1], tri[2], tri[2], tri[0]});
+		appendFace(tri, positions, tet[corner], out_vertices, out_face_indices);
 	}
 
 	const std::array<std::array<int, 3>, 4> face_cycles = {{
@@ -323,9 +309,7 @@ void buildTruncatedTetrahedron(
 		};
 
 		const Vec3 outward_hint = tet[a] + tet[b] + tet[c];
-		for (size_t k = 1; k + 1 < hex.size(); ++k) {
-			appendFaceTriangle(hex[0], hex[k], hex[k + 1], outward_hint, out_vertices, out_face_indices);
-		}
+		appendFace(hex, positions, outward_hint, out_vertices, out_face_indices);
 	}
 }
 
@@ -366,39 +350,106 @@ VkShaderModule createShaderModule(VkDevice device, const char* path) {
 	return module;
 }
 
-bool createBufferWithData(
-	VmaAllocator allocator,
-	VkBufferUsageFlags usage,
-	const void* data,
-	VkDeviceSize size,
-	VkBuffer& out_buffer,
-	VmaAllocation& out_allocation)
-{
+bool createMappedBuffer(VkBufferUsageFlags usage, VkDeviceSize size, MappedBuffer& buffer) {
 	const VkBufferCreateInfo buffer_info = {
 		.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
 		.size = size,
 		.usage = usage,
 		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
 	};
-
 	const VmaAllocationCreateInfo alloc_info = {
 		.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
 		         VMA_ALLOCATION_CREATE_MAPPED_BIT,
 		.usage = VMA_MEMORY_USAGE_AUTO,
 	};
-
 	VmaAllocationInfo info{};
-	if (vmaCreateBuffer(allocator, &buffer_info, &alloc_info, &out_buffer, &out_allocation, &info) != VK_SUCCESS) {
+	auto allocator = graphics::internal::context.allocator;
+	if (vmaCreateBuffer(allocator, &buffer_info, &alloc_info, &buffer.buffer, &buffer.allocation, &info) != VK_SUCCESS) {
+		return false;
+	}
+	buffer.data = info.pMappedData;
+	buffer.size = size;
+	return true;
+}
+
+void destroyMappedBuffer(MappedBuffer& buffer) {
+	if (buffer.buffer != VK_NULL_HANDLE) {
+		vmaDestroyBuffer(graphics::internal::context.allocator, buffer.buffer, buffer.allocation);
+		buffer = {};
+	}
+}
+
+bool uploadBuffer(const MappedBuffer& buffer, const void* data) {
+	std::memcpy(buffer.data, data, static_cast<size_t>(buffer.size));
+	return vmaFlushAllocation(graphics::internal::context.allocator, buffer.allocation, 0, buffer.size) == VK_SUCCESS;
+}
+
+bool createLightingDescriptor(VkDevice device) {
+	const VkDescriptorSetLayoutBinding binding = {
+		.binding = 0,
+		.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+		.descriptorCount = 1,
+		.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+	};
+	const VkDescriptorSetLayoutCreateInfo layout_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+		.bindingCount = 1,
+		.pBindings = &binding,
+	};
+	if (vkCreateDescriptorSetLayout(device, &layout_info, nullptr, &g_lighting_layout) != VK_SUCCESS) {
 		return false;
 	}
 
-	std::memcpy(info.pMappedData, data, static_cast<size_t>(size));
-	return vmaFlushAllocation(allocator, out_allocation, 0, size) == VK_SUCCESS;
+	const VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1};
+	const VkDescriptorPoolCreateInfo pool_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+		.maxSets = 1,
+		.poolSizeCount = 1,
+		.pPoolSizes = &pool_size,
+	};
+	if (vkCreateDescriptorPool(device, &pool_info, nullptr, &g_lighting_pool) != VK_SUCCESS) {
+		return false;
+	}
+
+	const VkDescriptorSetAllocateInfo alloc_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+		.descriptorPool = g_lighting_pool,
+		.descriptorSetCount = 1,
+		.pSetLayouts = &g_lighting_layout,
+	};
+	if (vkAllocateDescriptorSets(device, &alloc_info, &g_lighting_set) != VK_SUCCESS ||
+	    !createMappedBuffer(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, sizeof(LightingUniforms), g_lighting_uniforms)) {
+		return false;
+	}
+
+	const VkDescriptorBufferInfo buffer_info = {
+		.buffer = g_lighting_uniforms.buffer,
+		.offset = 0,
+		.range = g_lighting_uniforms.size,
+	};
+	const VkWriteDescriptorSet write = {
+		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+		.dstSet = g_lighting_set,
+		.dstBinding = 0,
+		.descriptorCount = 1,
+		.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+		.pBufferInfo = &buffer_info,
+	};
+	vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+	return true;
 }
 
-bool createPipelines(VkDevice device, VkRenderPass render_pass) {
-	VkShaderModule vert_module = createShaderModule(device, LAB1_SHADER_DIR "/lab1.vert.spv");
-	VkShaderModule frag_module = createShaderModule(device, LAB1_SHADER_DIR "/lab1.frag.spv");
+Vec3 forwardDirection(const Mat4& rotation) {
+	return {-rotation.m[8], -rotation.m[9], -rotation.m[10]};
+}
+
+Vec4 pack(const std::array<float, 3>& values, float fourth = 0.0f) {
+	return {values[0], values[1], values[2], fourth};
+}
+
+bool createPipeline(VkDevice device, VkRenderPass render_pass, Pipeline& pipeline) {
+	VkShaderModule vert_module = createShaderModule(device, SCENE_SHADER_DIR "/scene.vert.spv");
+	VkShaderModule frag_module = createShaderModule(device, SCENE_SHADER_DIR "/scene.frag.spv");
 	if (vert_module == VK_NULL_HANDLE || frag_module == VK_NULL_HANDLE) {
 		if (vert_module != VK_NULL_HANDLE) vkDestroyShaderModule(device, vert_module, nullptr);
 		if (frag_module != VK_NULL_HANDLE) vkDestroyShaderModule(device, frag_module, nullptr);
@@ -437,7 +488,7 @@ bool createPipelines(VkDevice device, VkRenderPass render_pass) {
 			.location = 1,
 			.binding = 0,
 			.format = VK_FORMAT_R32G32B32_SFLOAT,
-			.offset = offsetof(Vertex, color),
+			.offset = offsetof(Vertex, normal),
 		},
 	};
 
@@ -481,7 +532,7 @@ bool createPipelines(VkDevice device, VkRenderPass render_pass) {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
 		.depthTestEnable = VK_TRUE,
 		.depthWriteEnable = VK_TRUE,
-		.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+		.depthCompareOp = VK_COMPARE_OP_LESS,
 		.depthBoundsTestEnable = VK_FALSE,
 		.stencilTestEnable = VK_FALSE,
 	};
@@ -510,107 +561,59 @@ bool createPipelines(VkDevice device, VkRenderPass render_pass) {
 		.pDynamicStates = dynamic_states,
 	};
 
-	const VkPushConstantRange push_constant_range = {
-		.stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
-		.offset = 0,
-		.size = sizeof(PushConstants),
-	};
-
 	const VkPipelineLayoutCreateInfo layout_info = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-		.setLayoutCount = 0,
-		.pSetLayouts = nullptr,
-		.pushConstantRangeCount = 1,
-		.pPushConstantRanges = &push_constant_range,
+		.setLayoutCount = 1,
+		.pSetLayouts = &g_lighting_layout,
 	};
 
-	if (vkCreatePipelineLayout(device, &layout_info, nullptr, &g_pipeline_layout) != VK_SUCCESS) {
+	if (vkCreatePipelineLayout(device, &layout_info, nullptr, &pipeline.layout) != VK_SUCCESS) {
 		vkDestroyShaderModule(device, frag_module, nullptr);
 		vkDestroyShaderModule(device, vert_module, nullptr);
 		return false;
 	}
 
-	const VkPipelineInputAssemblyStateCreateInfo solid_assembly = {
+	const VkPipelineInputAssemblyStateCreateInfo assembly = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
 		.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
 		.primitiveRestartEnable = VK_FALSE,
 	};
 
-	const VkPipelineRasterizationStateCreateInfo solid_rasterizer = {
+	const VkPipelineRasterizationStateCreateInfo rasterizer = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
 		.depthClampEnable = VK_FALSE,
 		.rasterizerDiscardEnable = VK_FALSE,
 		.polygonMode = VK_POLYGON_MODE_FILL,
 		.cullMode = VK_CULL_MODE_BACK_BIT,
 		.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
-		.depthBiasEnable = VK_TRUE,
-		.depthBiasConstantFactor = 1.0f,
-		.depthBiasClamp = 0.0f,
-		.depthBiasSlopeFactor = 1.0f,
-		.lineWidth = 1.0f,
-	};
-
-	const VkGraphicsPipelineCreateInfo solid_pipeline_info = {
-		.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-		.stageCount = 2,
-		.pStages = stages,
-		.pVertexInputState = &vertex_input,
-		.pInputAssemblyState = &solid_assembly,
-		.pViewportState = &viewport_state,
-		.pRasterizationState = &solid_rasterizer,
-		.pMultisampleState = &multisampling,
-		.pDepthStencilState = &depth_stencil,
-		.pColorBlendState = &color_blending,
-		.pDynamicState = &dynamic_state,
-		.layout = g_pipeline_layout,
-		.renderPass = render_pass,
-		.subpass = 0,
-	};
-
-	const VkResult solid_res = vkCreateGraphicsPipelines(
-		device, VK_NULL_HANDLE, 1, &solid_pipeline_info, nullptr, &g_solid_pipeline);
-
-	const VkPipelineInputAssemblyStateCreateInfo wire_assembly = {
-		.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-		.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
-		.primitiveRestartEnable = VK_FALSE,
-	};
-
-	const VkPipelineRasterizationStateCreateInfo wire_rasterizer = {
-		.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-		.depthClampEnable = VK_FALSE,
-		.rasterizerDiscardEnable = VK_FALSE,
-		.polygonMode = VK_POLYGON_MODE_FILL,
-		.cullMode = VK_CULL_MODE_NONE,
-		.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
 		.depthBiasEnable = VK_FALSE,
 		.lineWidth = 1.0f,
 	};
 
-	const VkGraphicsPipelineCreateInfo wire_pipeline_info = {
+	const VkGraphicsPipelineCreateInfo pipeline_info = {
 		.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
 		.stageCount = 2,
 		.pStages = stages,
 		.pVertexInputState = &vertex_input,
-		.pInputAssemblyState = &wire_assembly,
+		.pInputAssemblyState = &assembly,
 		.pViewportState = &viewport_state,
-		.pRasterizationState = &wire_rasterizer,
+		.pRasterizationState = &rasterizer,
 		.pMultisampleState = &multisampling,
 		.pDepthStencilState = &depth_stencil,
 		.pColorBlendState = &color_blending,
 		.pDynamicState = &dynamic_state,
-		.layout = g_pipeline_layout,
+		.layout = pipeline.layout,
 		.renderPass = render_pass,
 		.subpass = 0,
 	};
 
-	const VkResult wire_res = vkCreateGraphicsPipelines(
-		device, VK_NULL_HANDLE, 1, &wire_pipeline_info, nullptr, &g_wire_pipeline);
+	const VkResult result = vkCreateGraphicsPipelines(
+		device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &pipeline.handle);
 
 	vkDestroyShaderModule(device, frag_module, nullptr);
 	vkDestroyShaderModule(device, vert_module, nullptr);
 
-	return solid_res == VK_SUCCESS && wire_res == VK_SUCCESS;
+	return result == VK_SUCCESS;
 }
 
 } // namespace
@@ -619,52 +622,25 @@ bool initialize() {
 	auto& context = graphics::internal::context;
 
 	std::vector<Vertex> vertices;
-	std::vector<uint32_t> face_indices;
-	std::vector<uint32_t> edge_indices;
-	buildTruncatedTetrahedron(vertices, face_indices, edge_indices);
+	std::vector<uint32_t> indices;
+	buildTruncatedTetrahedron(vertices, indices);
+	g_index_count = static_cast<uint32_t>(indices.size());
 
-	g_face_index_count = static_cast<uint32_t>(face_indices.size());
-	g_edge_index_count = static_cast<uint32_t>(edge_indices.size());
-
-	const VkDeviceSize vb_size = sizeof(Vertex) * vertices.size();
-	const VkDeviceSize fib_size = sizeof(uint32_t) * face_indices.size();
-	const VkDeviceSize eib_size = sizeof(uint32_t) * edge_indices.size();
-
-	if (!createBufferWithData(
-			context.allocator,
-			VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-			vertices.data(),
-			vb_size,
-			g_vertex_buffer,
-			g_vertex_allocation)) {
-		std::cerr << "Failed to create vertex buffer\n";
+	if (!createMappedBuffer(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices.size() * sizeof(Vertex), g_vertex_buffer) ||
+	    !uploadBuffer(g_vertex_buffer, vertices.data()) ||
+	    !createMappedBuffer(VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices.size() * sizeof(uint32_t), g_index_buffer) ||
+	    !uploadBuffer(g_index_buffer, indices.data())) {
+		std::cerr << "Failed to upload the truncated tetrahedron mesh\n";
 		return false;
 	}
 
-	if (!createBufferWithData(
-			context.allocator,
-			VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-			face_indices.data(),
-			fib_size,
-			g_face_index_buffer,
-			g_face_index_allocation)) {
-		std::cerr << "Failed to create face index buffer\n";
+	if (!createLightingDescriptor(context.device)) {
+		std::cerr << "Failed to create the lighting descriptor set\n";
 		return false;
 	}
 
-	if (!createBufferWithData(
-			context.allocator,
-			VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-			edge_indices.data(),
-			eib_size,
-			g_edge_index_buffer,
-			g_edge_index_allocation)) {
-		std::cerr << "Failed to create edge index buffer\n";
-		return false;
-	}
-
-	if (!createPipelines(context.device, context.render_pass)) {
-		std::cerr << "Failed to create graphics pipelines\n";
+	if (!createPipeline(context.device, context.render_pass, g_scene_pipeline)) {
+		std::cerr << "Failed to create the scene graphics pipeline\n";
 		return false;
 	}
 
@@ -675,117 +651,123 @@ void shutdown() {
 	auto& context = graphics::internal::context;
 	vkQueueWaitIdle(context.graphics_queue);
 
-	if (g_wire_pipeline != VK_NULL_HANDLE) {
-		vkDestroyPipeline(context.device, g_wire_pipeline, nullptr);
-		g_wire_pipeline = VK_NULL_HANDLE;
-	}
-	if (g_solid_pipeline != VK_NULL_HANDLE) {
-		vkDestroyPipeline(context.device, g_solid_pipeline, nullptr);
-		g_solid_pipeline = VK_NULL_HANDLE;
-	}
-	if (g_pipeline_layout != VK_NULL_HANDLE) {
-		vkDestroyPipelineLayout(context.device, g_pipeline_layout, nullptr);
-		g_pipeline_layout = VK_NULL_HANDLE;
-	}
-	if (g_edge_index_buffer != VK_NULL_HANDLE) {
-		vmaDestroyBuffer(context.allocator, g_edge_index_buffer, g_edge_index_allocation);
-		g_edge_index_buffer = VK_NULL_HANDLE;
-	}
-	if (g_face_index_buffer != VK_NULL_HANDLE) {
-		vmaDestroyBuffer(context.allocator, g_face_index_buffer, g_face_index_allocation);
-		g_face_index_buffer = VK_NULL_HANDLE;
-	}
-	if (g_vertex_buffer != VK_NULL_HANDLE) {
-		vmaDestroyBuffer(context.allocator, g_vertex_buffer, g_vertex_allocation);
-		g_vertex_buffer = VK_NULL_HANDLE;
-	}
+	vkDestroyPipeline(context.device, g_scene_pipeline.handle, nullptr);
+	vkDestroyPipelineLayout(context.device, g_scene_pipeline.layout, nullptr);
+	g_scene_pipeline = {};
+	vkDestroyDescriptorPool(context.device, g_lighting_pool, nullptr);
+	vkDestroyDescriptorSetLayout(context.device, g_lighting_layout, nullptr);
+	g_lighting_pool = VK_NULL_HANDLE;
+	g_lighting_layout = VK_NULL_HANDLE;
+	g_lighting_set = VK_NULL_HANDLE;
+
+	destroyMappedBuffer(g_lighting_uniforms);
+	destroyMappedBuffer(g_index_buffer);
+	destroyMappedBuffer(g_vertex_buffer);
 }
 
 void update(double time) {
-	if (!g_has_last_wall_time) {
-		g_last_wall_time = time;
-		g_has_last_wall_time = true;
-	}
-	const float dt = static_cast<float>(std::max(0.0, time - g_last_wall_time));
-	g_last_wall_time = time;
+	const float dt = static_cast<float>(std::clamp(time - g_last_time, 0.0, 0.05));
+	g_last_time = time;
 
-	if (g_animation_playing) {
-		g_sim_time += dt * g_animation_speed;
+	if (g_rotation_playing) {
+		// The X rotation has half the speed of Y, so both repeat after 720 degrees on Y.
+		g_spin_angle_deg = std::remainder(g_spin_angle_deg + g_spin_speed_deg * dt, 720.0f);
 	}
 
-	ImGui::Begin("Lab 1 - Var 4 (Truncated Tetrahedron)");
-
-	// Face display mode
-	ImGui::Text("Faces Display");
-	ImGui::RadioButton("Solid + Edges", &g_face_display_mode, static_cast<int>(FaceDisplayMode::SolidAndEdges));
-	ImGui::RadioButton("Solid Faces Only", &g_face_display_mode, static_cast<int>(FaceDisplayMode::SolidOnly));
-	ImGui::RadioButton("Wireframe Only", &g_face_display_mode, static_cast<int>(FaceDisplayMode::WireframeOnly));
-
-	ImGui::Separator();
-
-	// 1. Projection switcher
-	ImGui::Text("Projection");
-	ImGui::RadioButton("Perspective", &g_projection_mode, static_cast<int>(ProjectionMode::Perspective));
-	ImGui::SameLine();
-	ImGui::RadioButton("Orthographic", &g_projection_mode, static_cast<int>(ProjectionMode::Orthographic));
-
-	if (g_projection_mode == static_cast<int>(ProjectionMode::Perspective)) {
-		ImGui::SliderFloat("FOV (deg)", &g_fov_deg, 20.0f, 90.0f);
-	} else {
-		ImGui::SliderFloat("Ortho Half-Height", &g_ortho_half_height, 1.0f, 8.0f);
+	ImGui::SetNextWindowSize(ImVec2(365.0f, 550.0f), ImGuiCond_FirstUseEver);
+	if (ImGui::Begin("Computer Graphics - Variant 4")) {
+		if (ImGui::CollapsingHeader("Object rotation", ImGuiTreeNodeFlags_DefaultOpen)) {
+			ImGui::SliderFloat3("Object X / Y / Z (deg)", g_object_rotation.data(), -180.0f, 180.0f);
+			if (ImGui::Button(g_rotation_playing ? "Pause rotation" : "Resume rotation")) {
+				g_rotation_playing = !g_rotation_playing;
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Reset orientation")) {
+				g_object_rotation = {};
+				g_spin_angle_deg = 0.0f;
+			}
+			ImGui::SliderFloat("Spin speed (deg/s)", &g_spin_speed_deg, -180.0f, 180.0f);
+			ImGui::TextUnformatted("Arrows rotate the object. P switches projection.");
+		}
+		if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
+			ImGui::DragFloat3("Position", g_camera_position.data(), 0.05f);
+			ImGui::SliderFloat3("Pitch / yaw / roll", g_camera_rotation.data(), -180.0f, 180.0f);
+			ImGui::TextUnformatted(g_perspective ? "Perspective projection" : "Orthographic projection");
+			if (g_perspective) {
+				ImGui::SliderFloat("FOV (deg)", &g_fov_deg, 20.0f, 90.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+			}
+		}
+		if (ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
+			ImGui::ColorEdit3("Albedo", g_albedo.data());
+			ImGui::ColorEdit3("Specular color", g_specular_color.data());
+			ImGui::SliderFloat("Specular strength", &g_specular_strength, 0.0f, 2.0f);
+			ImGui::SliderFloat("Shininess", &g_shininess, 1.0f, 256.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		}
+		if (ImGui::CollapsingHeader("Directional and ambient light", ImGuiTreeNodeFlags_DefaultOpen)) {
+			ImGui::SliderFloat2("Light pitch / yaw", g_light_rotation.data(), -180.0f, 180.0f);
+			ImGui::ColorEdit3("Light color", g_light_color.data());
+			ImGui::SliderFloat("Light intensity", &g_light_intensity, 0.0f, 3.0f);
+			ImGui::ColorEdit3("Ambient color", g_ambient_color.data());
+			ImGui::SliderFloat("Ambient intensity", &g_ambient_intensity, 0.0f, 1.0f);
+		}
 	}
-
-	ImGui::Separator();
-
-	// 2. Base affine transforms
-	ImGui::Text("Base Transform");
-	ImGui::DragFloat3("Position", g_position.data(), 0.05f, -5.0f, 5.0f);
-	ImGui::DragFloat3("Rotation (deg)", g_rotation_deg.data(), 1.0f, -180.0f, 180.0f);
-	ImGui::DragFloat3("Scale", g_scale.data(), 0.02f, 0.1f, 3.0f);
-
-	ImGui::Separator();
-
-	// 3. Trajectory & animation controls
-	ImGui::Text("Trajectory & Animation");
-	if (ImGui::Button(g_animation_playing ? "Pause" : "Play")) {
-		g_animation_playing = !g_animation_playing;
-	}
-	ImGui::SameLine();
-	if (ImGui::Button("Reset All")) {
-		g_projection_mode = static_cast<int>(ProjectionMode::Perspective);
-		g_fov_deg = 45.0f;
-		g_ortho_half_height = 3.2f;
-		g_face_display_mode = static_cast<int>(FaceDisplayMode::SolidAndEdges);
-		g_animation_playing = true;
-		g_animation_speed = 1.0f;
-		g_trajectory_radius = 1.1f;
-		g_trajectory_freq = 1.0f;
-		g_spin_speed_deg = 45.0f;
-		g_sim_time = 0.0f;
-		g_position = {0.0f, 0.0f, 0.0f};
-		g_rotation_deg = {0.0f, 0.0f, 0.0f};
-		g_scale = {1.0f, 1.0f, 1.0f};
-		g_tint_color[0] = 1.0f;
-		g_tint_color[1] = 1.0f;
-		g_tint_color[2] = 1.0f;
-	}
-
-	ImGui::SliderFloat("Animation Speed", &g_animation_speed, 0.0f, 4.0f);
-	ImGui::SliderFloat("Trajectory Radius", &g_trajectory_radius, 0.0f, 2.5f);
-	ImGui::SliderFloat("Trajectory Freq", &g_trajectory_freq, 0.1f, 4.0f);
-	ImGui::SliderFloat("Spin Speed (deg/s)", &g_spin_speed_deg, -180.0f, 180.0f);
-
-	ImGui::Separator();
-
-	// 4 & 5. Tint color multiplied by procedural local vertex color
-	ImGui::Text("Color (Multiplied with Local Vertex Color)");
-	ImGui::ColorEdit3("Tint Color", g_tint_color);
-
 	ImGui::End();
+
+	if (!ImGui::GetIO().WantCaptureKeyboard) {
+		if (ImGui::IsKeyPressed(ImGuiKey_P, false)) {
+			g_perspective = !g_perspective;
+		}
+		const float rotation_step = 75.0f * dt;
+		g_object_rotation[0] = std::remainder(g_object_rotation[0] + rotation_step *
+			(ImGui::IsKeyDown(ImGuiKey_DownArrow) - ImGui::IsKeyDown(ImGuiKey_UpArrow)), 360.0f);
+		g_object_rotation[1] = std::remainder(g_object_rotation[1] + rotation_step *
+			(ImGui::IsKeyDown(ImGuiKey_RightArrow) - ImGui::IsKeyDown(ImGuiKey_LeftArrow)), 360.0f);
+	}
 }
 
 bool render(const graphics::internal::FrameData& fd) {
 	auto& context = graphics::internal::context;
+
+	const float width = static_cast<float>(context.swapchain_extent.width);
+	const float height = static_cast<float>(context.swapchain_extent.height);
+	const float aspect = (height > 0.0f) ? (width / height) : 1.0f;
+
+	const Vec3 eye = {g_camera_position[0], g_camera_position[1], g_camera_position[2]};
+	const Mat4 camera_rotation = Mat4::rotateY(g_camera_rotation[1] * deg_to_rad) *
+	                             Mat4::rotateX(g_camera_rotation[0] * deg_to_rad) *
+	                             Mat4::rotateZ(g_camera_rotation[2] * deg_to_rad);
+	const Vec3 forward = forwardDirection(camera_rotation);
+	const Vec3 up = {camera_rotation.m[4], camera_rotation.m[5], camera_rotation.m[6]};
+	const Mat4 view = Mat4::lookAt(eye, eye + forward, up);
+
+	constexpr float ortho_half_height = 2.7f;
+	const Mat4 projection = g_perspective
+		? Mat4::perspective(g_fov_deg * deg_to_rad, aspect, 0.1f, 50.0f)
+		: Mat4::ortho(-ortho_half_height * aspect, ortho_half_height * aspect,
+		              -ortho_half_height, ortho_half_height, 0.1f, 50.0f);
+
+	const Mat4 model = Mat4::rotateY((g_object_rotation[1] + g_spin_angle_deg) * deg_to_rad) *
+	                   Mat4::rotateX((g_object_rotation[0] + 0.5f * g_spin_angle_deg) * deg_to_rad) *
+	                   Mat4::rotateZ(g_object_rotation[2] * deg_to_rad);
+	const Vec3 light_direction = forwardDirection(Mat4::rotateY(g_light_rotation[1] * deg_to_rad) *
+	                                              Mat4::rotateX(g_light_rotation[0] * deg_to_rad));
+	const LightingUniforms uniforms = {
+		.view_projection = projection * view,
+		.model = model,
+		.camera_position = pack(g_camera_position),
+		.camera_forward = {forward.x, forward.y, forward.z, g_perspective ? 0.0f : 1.0f},
+		.ambient = pack(g_ambient_color, g_ambient_intensity),
+		.light_direction = {light_direction.x, light_direction.y, light_direction.z, 0.0f},
+		.light_color = pack(g_light_color, g_light_intensity),
+		.albedo = pack(g_albedo, g_shininess),
+		.specular = pack(g_specular_color, g_specular_strength),
+	};
+
+	// prepare() already waited for the previous frame before we write the buffer.
+	if (!uploadBuffer(g_lighting_uniforms, &uniforms)) {
+		std::cerr << "Failed to upload lighting uniforms\n";
+		return false;
+	}
 
 	if (vkResetCommandBuffer(fd.command_buffer, 0) != VK_SUCCESS) {
 		std::cerr << "vkResetCommandBuffer failed for the scene\n";
@@ -818,41 +800,6 @@ bool render(const graphics::internal::FrameData& fd) {
 
 	vkCmdBeginRenderPass(fd.command_buffer, &render_pass_begin, VK_SUBPASS_CONTENTS_INLINE);
 
-	const float width = static_cast<float>(context.swapchain_extent.width);
-	const float height = static_cast<float>(context.swapchain_extent.height);
-	const float aspect = (height > 0.0f) ? (width / height) : 1.0f;
-
-	const float deg_to_rad = 3.14159265358979323846f / 180.0f;
-	const float w = g_sim_time * g_trajectory_freq;
-
-	const Vec3 traj_offset = {
-		g_trajectory_radius * std::cos(w),
-		g_trajectory_radius * 0.65f * std::sin(2.0f * w),
-		g_trajectory_radius * 0.5f * std::sin(w),
-	};
-
-	const Vec3 total_pos = Vec3{g_position[0], g_position[1], g_position[2]} + traj_offset;
-	const float extra_spin_rad = g_sim_time * g_spin_speed_deg * deg_to_rad;
-
-	const Mat4 model =
-		Mat4::translate(total_pos) *
-		Mat4::rotateY(g_rotation_deg[1] * deg_to_rad + extra_spin_rad) *
-		Mat4::rotateX(g_rotation_deg[0] * deg_to_rad + extra_spin_rad * 0.5f) *
-		Mat4::rotateZ(g_rotation_deg[2] * deg_to_rad) *
-		Mat4::scale({g_scale[0], g_scale[1], g_scale[2]});
-
-	const Mat4 view = Mat4::lookAt(
-		{0.0f, 0.0f, 6.5f},
-		{0.0f, 0.0f, 0.0f},
-		{0.0f, 1.0f, 0.0f});
-
-	const Mat4 proj = (g_projection_mode == static_cast<int>(ProjectionMode::Perspective))
-		? Mat4::perspective(g_fov_deg * deg_to_rad, aspect, 0.1f, 50.0f)
-		: Mat4::ortho(-g_ortho_half_height * aspect, g_ortho_half_height * aspect,
-		              -g_ortho_half_height, g_ortho_half_height, 0.1f, 50.0f);
-
-	const Mat4 mvp = proj * view * model;
-
 	const VkViewport viewport = {
 		.x = 0.0f,
 		.y = 0.0f,
@@ -870,34 +817,14 @@ bool render(const graphics::internal::FrameData& fd) {
 	vkCmdSetViewport(fd.command_buffer, 0, 1, &viewport);
 	vkCmdSetScissor(fd.command_buffer, 0, 1, &scissor);
 
+	vkCmdBindPipeline(fd.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, g_scene_pipeline.handle);
+	vkCmdBindDescriptorSets(fd.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, g_scene_pipeline.layout,
+	                        0, 1, &g_lighting_set, 0, nullptr);
+
 	const VkDeviceSize offset = 0;
-	vkCmdBindVertexBuffers(fd.command_buffer, 0, 1, &g_vertex_buffer, &offset);
-
-	const auto mode = static_cast<FaceDisplayMode>(g_face_display_mode);
-
-	if (mode == FaceDisplayMode::SolidAndEdges || mode == FaceDisplayMode::SolidOnly) {
-		PushConstants solid_pc{
-			.mvp = mvp,
-			.tint_color = {g_tint_color[0], g_tint_color[1], g_tint_color[2]},
-			.is_wireframe = 0,
-		};
-		vkCmdBindPipeline(fd.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, g_solid_pipeline);
-		vkCmdBindIndexBuffer(fd.command_buffer, g_face_index_buffer, 0, VK_INDEX_TYPE_UINT32);
-		vkCmdPushConstants(fd.command_buffer, g_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushConstants), &solid_pc);
-		vkCmdDrawIndexed(fd.command_buffer, g_face_index_count, 1, 0, 0, 0);
-	}
-
-	if (mode == FaceDisplayMode::SolidAndEdges || mode == FaceDisplayMode::WireframeOnly) {
-		PushConstants wire_pc{
-			.mvp = mvp,
-			.tint_color = {g_tint_color[0], g_tint_color[1], g_tint_color[2]},
-			.is_wireframe = 1,
-		};
-		vkCmdBindPipeline(fd.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, g_wire_pipeline);
-		vkCmdBindIndexBuffer(fd.command_buffer, g_edge_index_buffer, 0, VK_INDEX_TYPE_UINT32);
-		vkCmdPushConstants(fd.command_buffer, g_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushConstants), &wire_pc);
-		vkCmdDrawIndexed(fd.command_buffer, g_edge_index_count, 1, 0, 0, 0);
-	}
+	vkCmdBindVertexBuffers(fd.command_buffer, 0, 1, &g_vertex_buffer.buffer, &offset);
+	vkCmdBindIndexBuffer(fd.command_buffer, g_index_buffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+	vkCmdDrawIndexed(fd.command_buffer, g_index_count, 1, 0, 0, 0);
 
 	vkCmdEndRenderPass(fd.command_buffer);
 	if (vkEndCommandBuffer(fd.command_buffer) != VK_SUCCESS) {

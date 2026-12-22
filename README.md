@@ -61,3 +61,18 @@ The executable can also be started from a different working directory.
 CMake requires `glslc` from the Vulkan SDK. Make it available in `PATH`
 or set `VULKAN_SDK` before configuring. CMake compiles the shaders into the
 build directory, so keep that directory in place when running the executable.
+
+### Scene controls
+
+The scene shows the truncated regular tetrahedron from variant 4 with
+Blinn–Phong lighting. All controls are available in the same ImGui panel.
+
+- **Object rotation** adjusts the angles around X, Y and Z. Automatic rotation
+  starts on launch. Use **Pause rotation** or **Resume rotation** to control
+  playback, and **Spin speed** to set its speed and direction. **Reset
+  orientation** clears the manual angles and the accumulated rotation.
+  The arrow keys also rotate the object.
+- **Camera** controls the position, orientation and perspective field of view.
+  Press **P** to switch between perspective and orthographic projection.
+- **Material** and **Directional and ambient light** control the surface and
+  lighting of the same object while it rotates.

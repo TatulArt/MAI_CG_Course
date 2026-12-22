@@ -1,0 +1,1543 @@
+This file is a merged representation of the entire codebase, combined into a single document by Repomix.
+
+<file_summary>
+This section contains a summary of this file.
+
+<purpose>
+This file contains a packed representation of the entire repository's contents.
+It is designed to be easily consumable by AI systems for analysis, code review,
+or other automated processes.
+</purpose>
+
+<file_format>
+The content is organized as follows:
+1. This summary section
+2. Repository information
+3. Directory structure
+4. Repository files (if enabled)
+5. Multiple file entries, each consisting of:
+  - File path as an attribute
+  - Full contents of the file
+</file_format>
+
+<usage_guidelines>
+- This file should be treated as read-only. Any changes should be made to the
+  original repository files, not this packed version.
+- When processing this file, use the file path to distinguish
+  between different files in the repository.
+- Be aware that this file may contain sensitive information. Handle it with
+  the same level of security as you would the original repository.
+</usage_guidelines>
+
+<notes>
+- Some files may have been excluded based on .gitignore rules and Repomix's configuration
+- Binary files are not included in this packed representation. Please refer to the Repository Structure section for a complete list of file paths, including binary files
+- Files matching patterns in .gitignore are excluded
+- Files matching default ignore patterns are excluded
+- Files are sorted by Git change count (files with more changes are at the bottom)
+</notes>
+
+</file_summary>
+
+<directory_structure>
+shaders/
+  .gitkeep
+source/
+  application.cpp
+  application.hpp
+  graphics_internal.cpp
+  graphics_internal.hpp
+  main.cpp
+.gitignore
+CMakeLists.txt
+CMakePresets.json
+LICENSE
+NOTICE
+README.md
+</directory_structure>
+
+<files>
+This section contains the contents of the repository's files.
+
+<file path="shaders/.gitkeep">
+
+</file>
+
+<file path="source/application.hpp">
+#pragma once
+
+#include "graphics_internal.hpp"
+
+namespace application {
+
+bool initialize();
+void shutdown();
+
+void update(double time);
+void render(const graphics::internal::FrameData& fd);
+
+} // namespace application
+</file>
+
+<file path="source/graphics_internal.cpp">
+#include "graphics_internal.hpp"
+
+#include <iostream>
+#include <vector>
+
+#include <vulkan/vulkan.h>
+
+#include <GLFW/glfw3.h>
+
+#include <VkBootstrap.h>
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4100 4189 4324)
+#endif // _MSC_VER
+#define VMA_IMPLEMENTATION
+#include <vk_mem_alloc.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif // _MSC_VER
+
+#include <backends/imgui_impl_vulkan.h>
+
+namespace graphics::internal {
+
+namespace {
+
+VkInstance vk_instance;
+uint32_t vk_api_version;
+VkSurfaceKHR vk_surface;
+
+VkSwapchainKHR vk_swapchain;
+std::vector<VkImage> vk_swapchain_images;
+std::vector<VkImageView> vk_swapchain_image_views;
+uint32_t vk_swapchain_current_image;
+
+uint32_t vk_swapchain_resize_width;
+uint32_t vk_swapchain_resize_height;
+bool vk_swapchain_resize_require;
+
+VkFormat vk_depth_buffer_format = VK_FORMAT_UNDEFINED;
+VkImage vk_image_depth_buffer;
+VmaAllocation vma_allocation_depth_buffer;
+VkImageView vk_image_view_depth_buffer;
+
+std::vector<VkFramebuffer> vk_framebuffers;
+
+VkSemaphore vk_semaphore_image_available;
+std::vector<VkSemaphore> vk_semaphores_image_finished;
+VkFence vk_fence_frame_in_flight;
+
+VkCommandPool vk_command_pool;
+VkCommandBuffer vk_command_buffer;
+
+VkDescriptorPool vk_imgui_descriptor_pool;
+VkRenderPass vk_imgui_render_pass;
+std::vector<VkFramebuffer> vk_imgui_framebuffers;
+VkCommandPool vk_imgui_command_pool;
+VkCommandBuffer vk_imgui_command_buffer;
+
+VkFormat selectDepthFormat(VkPhysicalDevice physical_device) {
+	// Prefer the original format and preserve stencil support in the fallback.
+	const VkFormat candidates[] = {
+		VK_FORMAT_D24_UNORM_S8_UINT,
+		VK_FORMAT_D32_SFLOAT_S8_UINT,
+	};
+
+	for (VkFormat format : candidates) {
+		VkFormatProperties properties{};
+		vkGetPhysicalDeviceFormatProperties(physical_device, format, &properties);
+		if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+			return format;
+		}
+	}
+
+	return VK_FORMAT_UNDEFINED;
+}
+
+bool initializeImGUI() {
+	const VkDescriptorPoolSize descriptor_pool_sizes[] = {
+		{
+			.type = VK_DESCRIPTOR_TYPE_SAMPLER,
+			.descriptorCount = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLER_POOL_SIZE,
+		},
+		{
+			.type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+			.descriptorCount = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE,
+		},
+	};
+
+	const VkDescriptorPoolCreateInfo descriptor_pool = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+		.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+		.maxSets = uint32_t(vk_swapchain_images.size()),
+		.poolSizeCount = sizeof(descriptor_pool_sizes) / sizeof(descriptor_pool_sizes[0]),
+		.pPoolSizes = descriptor_pool_sizes,
+	};
+
+	if (vkCreateDescriptorPool(context.device, &descriptor_pool, nullptr,
+							   &vk_imgui_descriptor_pool) != VK_SUCCESS) {
+		std::cerr << "Failed to create Vulkan descriptor pool for ImGUI rendering\n";
+		return false;
+	}
+
+	const VkAttachmentDescription render_pass_attachment = {
+		.format = context.swapchain_format,
+		.samples = VK_SAMPLE_COUNT_1_BIT,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+		.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+		.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+		.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+	};
+
+	const VkAttachmentReference render_pass_attachment_ref = {
+		.attachment = 0,
+		.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+	};
+
+	const VkSubpassDescription render_pass_subpass = {
+		.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &render_pass_attachment_ref,
+	};
+
+	const VkSubpassDependency render_pass_dependency = {
+		.srcSubpass = VK_SUBPASS_EXTERNAL,
+		.dstSubpass = 0,
+		.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+		.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+						 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+		.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+	};
+
+	const VkRenderPassCreateInfo render_pass = {
+		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+		.attachmentCount = 1,
+		.pAttachments = &render_pass_attachment,
+		.subpassCount = 1,
+		.pSubpasses = &render_pass_subpass,
+		.dependencyCount = 1,
+		.pDependencies = &render_pass_dependency,
+	};
+
+	if (vkCreateRenderPass(context.device, &render_pass, nullptr,
+						   &vk_imgui_render_pass) != VK_SUCCESS) {
+		std::cerr << "Failed to create Vulkan render pass for ImGUI rendering\n";
+		return false;
+	}
+
+	const uint32_t swapchain_images_count = uint32_t(vk_swapchain_images.size());
+
+	vk_imgui_framebuffers.resize(swapchain_images_count);
+
+	VkFramebufferCreateInfo framebuffer = {
+		.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+		.renderPass = vk_imgui_render_pass,
+		.attachmentCount = 1,
+		.width = context.swapchain_extent.width,
+		.height = context.swapchain_extent.height,
+		.layers = 1,
+	};
+
+	for (uint32_t i = 0; i < swapchain_images_count; ++i) {
+		framebuffer.pAttachments = &vk_swapchain_image_views[i];
+
+		if (vkCreateFramebuffer(context.device, &framebuffer, nullptr,
+								&vk_imgui_framebuffers[i]) != VK_SUCCESS) {
+			std::cerr << "Failed to create Vulkan framebuffer #" << i << " for ImGUI rendering\n";
+			return false;
+		}
+	}
+
+	const VkCommandPoolCreateInfo command_pool = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+		.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+		.queueFamilyIndex = context.graphics_queue_index,
+	};
+
+	if (vkCreateCommandPool(context.device, &command_pool, nullptr,
+							&vk_imgui_command_pool) != VK_SUCCESS) {
+		std::cerr << "Failed to create Vulkan command pool for ImGUI rendering\n";
+		return false;
+	}
+
+	const VkCommandBufferAllocateInfo command_buffer = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+		.commandPool = vk_imgui_command_pool,
+		.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+		.commandBufferCount = 1,
+	};
+
+	if (vkAllocateCommandBuffers(context.device, &command_buffer,
+								 &vk_imgui_command_buffer) != VK_SUCCESS) {
+		std::cerr << "Failed to create Vulkan command buffer for ImGUI rendering\n";
+		return false;
+	}
+
+	ImGui_ImplVulkan_InitInfo init = {
+		.ApiVersion = vk_api_version,
+		.Instance = vk_instance,
+		.PhysicalDevice = context.physical_device,
+		.Device = context.device,
+		.QueueFamily = context.graphics_queue_index,
+		.Queue = context.graphics_queue,
+		.DescriptorPool = vk_imgui_descriptor_pool,
+		.MinImageCount = swapchain_images_count,
+		.ImageCount = swapchain_images_count,
+		.PipelineInfoMain = {
+			.RenderPass = vk_imgui_render_pass,
+		},
+	};
+
+	return ImGui_ImplVulkan_Init(&init);
+}
+
+void drawImGUI() {
+	vkResetCommandBuffer(vk_imgui_command_buffer, 0);
+
+	const VkCommandBufferBeginInfo command_buffer_begin = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+	};
+
+	vkBeginCommandBuffer(vk_imgui_command_buffer, &command_buffer_begin);
+
+	const VkRenderPassBeginInfo render_pass_begin = {
+		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+		.renderPass = vk_imgui_render_pass,
+		.framebuffer = vk_imgui_framebuffers[vk_swapchain_current_image],
+		.renderArea = { .extent = context.swapchain_extent },
+	};
+
+	vkCmdBeginRenderPass(vk_imgui_command_buffer, &render_pass_begin, VK_SUBPASS_CONTENTS_INLINE);
+
+	ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vk_imgui_command_buffer);
+
+	vkCmdEndRenderPass(vk_imgui_command_buffer);
+
+	vkEndCommandBuffer(vk_imgui_command_buffer);
+}
+
+bool rebuildSwapchain(uint32_t width, uint32_t height) {
+	vkQueueWaitIdle(context.graphics_queue);
+
+	vkb::SwapchainBuilder sb(context.physical_device, context.device, vk_surface,
+	                         context.graphics_queue_index, context.graphics_queue_index);
+
+	auto sb_result = sb.set_desired_extent(width, height)
+	                   .use_default_format_selection()
+					   .set_desired_present_mode(VK_PRESENT_MODE_FIFO_KHR)
+					   .use_default_image_usage_flags()
+					   .set_old_swapchain(vk_swapchain)
+					   .build();
+	if (!sb_result) {
+		std::cerr << sb_result.error().message() << '\n';
+	}
+
+	auto vkb_swapchain = sb_result.value();
+
+	for (size_t i = 0, n = vk_swapchain_image_views.size(); i < n; ++i) {
+		vkDestroyFramebuffer(context.device, vk_imgui_framebuffers[i], nullptr);
+		vkDestroyFramebuffer(context.device, vk_framebuffers[i], nullptr);
+		vkDestroyImageView(context.device, vk_swapchain_image_views[i], nullptr);
+	}
+
+	vkDestroySwapchainKHR(context.device, vk_swapchain, nullptr);
+
+	vk_swapchain = vkb_swapchain.swapchain;
+	context.swapchain_format = vkb_swapchain.image_format;
+	context.swapchain_extent = vkb_swapchain.extent;
+
+	auto swapchain_images = vkb_swapchain.get_images().value();
+	auto swapchain_image_views = vkb_swapchain.get_image_views().value();
+
+	vk_swapchain_images = std::move(swapchain_images);
+	vk_swapchain_image_views = std::move(swapchain_image_views);
+
+	vkDestroyImageView(context.device, vk_image_view_depth_buffer, nullptr);
+	vmaDestroyImage(context.allocator, vk_image_depth_buffer, vma_allocation_depth_buffer);
+
+	const VkImageCreateInfo depth_buffer = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+		.imageType = VK_IMAGE_TYPE_2D,
+		.format = vk_depth_buffer_format,
+		.extent = { context.swapchain_extent.width, context.swapchain_extent.height, 1 },
+		.mipLevels = 1,
+		.arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_1_BIT,
+		.tiling = VK_IMAGE_TILING_OPTIMAL,
+		.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+	};
+
+	const VmaAllocationCreateInfo depth_buffer_allocation = {
+		.usage = VMA_MEMORY_USAGE_AUTO,
+	};
+
+	if (vmaCreateImage(context.allocator, &depth_buffer, &depth_buffer_allocation,
+					   &vk_image_depth_buffer, &vma_allocation_depth_buffer,
+					   nullptr) != VK_SUCCESS) {
+		std::cerr << "Failed to allocate and create Vulkan image for depth buffer\n";
+		return false;
+	}
+
+	const VkImageViewCreateInfo depth_buffer_view = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = vk_image_depth_buffer,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = vk_depth_buffer_format,
+		.subresourceRange = {
+			.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+			.baseMipLevel = 0,
+			.levelCount = 1,
+			.baseArrayLayer = 0,
+			.layerCount = 1,
+		},
+	};
+
+	if (vkCreateImageView(context.device, &depth_buffer_view, nullptr,
+						  &vk_image_view_depth_buffer) != VK_SUCCESS) {
+		std::cerr << "Failed to create Vulkan image view for depth buffer\n";
+		return false;
+	}
+
+	const uint32_t swapchain_images_count = uint32_t(vk_swapchain_images.size());
+
+	VkImageView framebuffer_attachments[] = {
+		VK_NULL_HANDLE,
+		vk_image_view_depth_buffer,
+	};
+
+	const VkFramebufferCreateInfo framebuffer = {
+		.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+		.renderPass = context.render_pass,
+		.attachmentCount = sizeof(framebuffer_attachments) / sizeof(framebuffer_attachments[0]),
+		.pAttachments = framebuffer_attachments,
+		.width = context.swapchain_extent.width,
+		.height = context.swapchain_extent.height,
+		.layers = 1,
+	};
+
+	vk_framebuffers.resize(swapchain_images_count);
+
+	for (uint32_t i = 0; i < swapchain_images_count; ++i) {
+		framebuffer_attachments[0] = vk_swapchain_image_views[i];
+
+		if (vkCreateFramebuffer(context.device, &framebuffer, nullptr,
+								&vk_framebuffers[i]) != VK_SUCCESS) {
+			std::cerr << "Failed to create Vulkan framebuffer #" << i << '\n';
+			return false;
+		}
+	}
+
+	vk_imgui_framebuffers.resize(swapchain_images_count);
+
+	VkFramebufferCreateInfo imgui_framebuffer = {
+		.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+		.renderPass = vk_imgui_render_pass,
+		.attachmentCount = 1,
+		.width = context.swapchain_extent.width,
+		.height = context.swapchain_extent.height,
+		.layers = 1,
+	};
+
+	for (uint32_t i = 0; i < swapchain_images_count; ++i) {
+		imgui_framebuffer.pAttachments = &vk_swapchain_image_views[i];
+
+		if (vkCreateFramebuffer(context.device, &imgui_framebuffer, nullptr,
+								&vk_imgui_framebuffers[i]) != VK_SUCCESS) {
+			std::cerr << "Failed to create Vulkan framebuffer #" << i << " for ImGUI rendering\n";
+			return false;
+		}
+	}
+
+	vk_swapchain_resize_require = false;
+
+	return true;
+}
+
+} // namespace
+
+Context context;
+
+bool initialize(GLFWwindow* const window) {
+	vkb::InstanceBuilder ib;
+
+	auto ibr = ib.require_api_version(VK_MAKE_VERSION(1, 1, 0))
+				 .request_validation_layers()
+				 .build();
+
+	auto vkb_instance = ibr.value();
+	vk_instance = vkb_instance.instance;
+	vk_api_version = vkb_instance.api_version;
+
+	if (glfwCreateWindowSurface(vk_instance, window, nullptr, &vk_surface) != VK_SUCCESS) {
+		const char *message = nullptr;
+		glfwGetError(&message);
+		std::cerr << message << '\n';
+		return false;
+	}
+
+	vkb::PhysicalDeviceSelector pds(vkb_instance, vk_surface);
+
+	auto pds_result = pds.prefer_gpu_device_type(vkb::PreferredDeviceType::discrete)
+						 .require_present()
+						 .select();
+	if (!pds_result) {
+		std::cerr << pds_result.error().message() << '\n';
+		return false;
+	}
+
+	auto vkb_physical_device = pds_result.value();
+
+	vk_depth_buffer_format = selectDepthFormat(vkb_physical_device.physical_device);
+	if (vk_depth_buffer_format == VK_FORMAT_UNDEFINED) {
+		std::cerr << "No supported depth/stencil attachment format found\n";
+		return false;
+	}
+
+	vkb::DeviceBuilder db(vkb_physical_device);
+
+	auto db_result = db.build();
+	if (!db_result) {
+		std::cerr << db_result.error().message() << '\n';
+		return false;
+	}
+
+	auto vkb_device = db_result.value();
+
+	context.physical_device = vkb_device.physical_device;
+	context.device = vkb_device.device;
+
+	if (auto result = vkb_device.get_queue(vkb::QueueType::graphics); result) {
+		context.graphics_queue = result.value();
+	} else {
+		std::cerr << result.error().message() << '\n';
+		return false;
+	}
+
+	if (auto result = vkb_device.get_queue_index(vkb::QueueType::graphics); result) {
+		context.graphics_queue_index = result.value();
+	} else {
+		std::cerr << result.error().message() << '\n';
+		return false;
+	}
+
+	const VmaAllocatorCreateInfo allocator = {
+		.physicalDevice = context.physical_device,
+		.device = context.device,
+		.instance = vk_instance,
+		.vulkanApiVersion = vk_api_version,
+	};
+
+	if (vmaCreateAllocator(&allocator, &context.allocator) != VK_SUCCESS) {
+		std::cerr << "Failed to create Vulkan Memory Allocator\n";
+		return false;
+	}
+
+	vkb::SwapchainBuilder sb(vkb_device);
+
+	auto sb_result = sb.use_default_format_selection()
+					   .set_desired_present_mode(VK_PRESENT_MODE_FIFO_KHR)
+					   .use_default_image_usage_flags()
+					   .build();
+	if (!sb_result) {
+		std::cerr << sb_result.error().message() << '\n';
+		return false;
+	}
+
+	auto vkb_swapchain = sb_result.value();
+
+	vk_swapchain = vkb_swapchain.swapchain;
+	context.swapchain_format = vkb_swapchain.image_format;
+	context.swapchain_extent = vkb_swapchain.extent;
+	vk_swapchain_images = vkb_swapchain.get_images().value();
+	vk_swapchain_image_views = vkb_swapchain.get_image_views().value();
+	vk_swapchain_current_image = UINT32_MAX;
+
+	const uint32_t swapchain_images_count = uint32_t(vk_swapchain_images.size());
+
+	const VkImageCreateInfo depth_buffer = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+		.imageType = VK_IMAGE_TYPE_2D,
+		.format = vk_depth_buffer_format,
+		.extent = { context.swapchain_extent.width, context.swapchain_extent.height, 1 },
+		.mipLevels = 1,
+		.arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_1_BIT,
+		.tiling = VK_IMAGE_TILING_OPTIMAL,
+		.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+	};
+
+	const VmaAllocationCreateInfo depth_buffer_allocation = {
+		.usage = VMA_MEMORY_USAGE_AUTO,
+	};
+
+	if (vmaCreateImage(context.allocator, &depth_buffer, &depth_buffer_allocation,
+					   &vk_image_depth_buffer, &vma_allocation_depth_buffer,
+					   nullptr) != VK_SUCCESS) {
+		std::cerr << "Failed to allocate and create Vulkan image for depth buffer\n";
+		return false;
+	}
+
+	const VkImageViewCreateInfo depth_buffer_view = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = vk_image_depth_buffer,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = vk_depth_buffer_format,
+		.subresourceRange = {
+			.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+			.baseMipLevel = 0,
+			.levelCount = 1,
+			.baseArrayLayer = 0,
+			.layerCount = 1,
+		},
+	};
+
+	if (vkCreateImageView(context.device, &depth_buffer_view, nullptr,
+						  &vk_image_view_depth_buffer) != VK_SUCCESS) {
+		std::cerr << "Failed to create Vulkan image view for depth buffer\n";
+		return false;
+	}
+
+	const VkAttachmentDescription render_pass_attachments[] = {
+		{
+			.format = context.swapchain_format,
+			.samples = VK_SAMPLE_COUNT_1_BIT,
+			.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+			.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+			.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+			.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+			.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+			.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		},
+		{
+			.format = vk_depth_buffer_format,
+			.samples = VK_SAMPLE_COUNT_1_BIT,
+			.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+			.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+			.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+			.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+			.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+			.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+		},
+	};
+
+	const VkAttachmentReference render_pass_color_attachment = {
+		.attachment = 0,
+		.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+	};
+
+	const VkAttachmentReference render_pass_depth_attachment = {
+		.attachment = 1,
+		.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+	};
+
+	const VkSubpassDescription render_pass_subpass = {
+		.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &render_pass_color_attachment,
+		.pDepthStencilAttachment = &render_pass_depth_attachment,
+	};
+
+	const VkRenderPassCreateInfo render_pass = {
+		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+		.attachmentCount = sizeof(render_pass_attachments) / sizeof(render_pass_attachments[0]),
+		.pAttachments = render_pass_attachments,
+		.subpassCount = 1,
+		.pSubpasses = &render_pass_subpass,
+	};
+
+	if (vkCreateRenderPass(context.device, &render_pass, nullptr, &context.render_pass) != VK_SUCCESS) {
+		std::cerr << "Failed to create Vulkan render pass\n";
+		return false;
+	}
+
+	VkImageView framebuffer_attachments[] = {
+		VK_NULL_HANDLE,
+		vk_image_view_depth_buffer
+	};
+
+	const VkFramebufferCreateInfo framebuffer = {
+		.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+		.renderPass = context.render_pass,
+		.attachmentCount = sizeof(framebuffer_attachments) / sizeof(framebuffer_attachments[0]),
+		.pAttachments = framebuffer_attachments,
+		.width = context.swapchain_extent.width,
+		.height = context.swapchain_extent.height,
+		.layers = 1,
+	};
+
+	vk_framebuffers.resize(swapchain_images_count);
+
+	for (uint32_t i = 0; i < swapchain_images_count; ++i) {
+		framebuffer_attachments[0] = vk_swapchain_image_views[i];
+
+		if (vkCreateFramebuffer(context.device, &framebuffer, nullptr,
+								&vk_framebuffers[i]) != VK_SUCCESS) {
+			std::cerr << "Failed to create Vulkan framebuffer #" << i << '\n';
+			return false;
+		}
+	}
+
+	const VkSemaphoreCreateInfo semaphore = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+
+	const VkFenceCreateInfo fence = {
+		.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+		.flags = VK_FENCE_CREATE_SIGNALED_BIT,
+	};
+
+	vk_semaphores_image_finished.resize(swapchain_images_count);
+
+	for (uint32_t i = 0; i < swapchain_images_count; ++i) {
+		if (vkCreateSemaphore(context.device, &semaphore, nullptr,
+							  &vk_semaphores_image_finished[i]) != VK_SUCCESS) {
+			std::cerr << "Failed to create Vulkan semaphore #" << i << " for finished image\n";
+			return false;
+		}
+	}
+
+	if (vkCreateSemaphore(context.device, &semaphore, NULL,
+						  &vk_semaphore_image_available) != VK_SUCCESS) {
+		std::cerr << "Failed to create Vulkan semaphore for available image\n";
+		return false;
+	}
+
+	if (vkCreateFence(context.device, &fence, nullptr, &vk_fence_frame_in_flight) != VK_SUCCESS) {
+		std::cerr << "Failed to create Vulkan semaphore for image in flight\n";
+		return false;
+	}
+
+	const VkCommandPoolCreateInfo command_pool = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+		.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+		.queueFamilyIndex = context.graphics_queue_index,
+	};
+
+	if (vkCreateCommandPool(context.device, &command_pool, nullptr, &vk_command_pool) != VK_SUCCESS) {
+		std::cerr << "Failed to create Vulkan command pool\n";
+		return false;
+	}
+
+	const VkCommandBufferAllocateInfo command_buffers = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+		.commandPool = vk_command_pool,
+		.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+		.commandBufferCount = 1,
+	};
+
+	if (vkAllocateCommandBuffers(context.device, &command_buffers, &vk_command_buffer) != VK_SUCCESS) {
+		std::cerr << "Failed to allocate Vulkan command buffer\n";
+		return false;
+	}
+
+	if (!initializeImGUI()) {
+		std::cerr << "Failed to initialize ImGUI Vulkan rendering backend\n";
+		return false;
+	}
+
+	return true;
+}
+
+void shutdown() {
+	vkQueueWaitIdle(context.graphics_queue);
+
+	ImGui_ImplVulkan_Shutdown();
+
+	vkDestroyCommandPool(context.device, vk_imgui_command_pool, nullptr);
+	for (size_t i = 0, n = vk_imgui_framebuffers.size(); i < n; ++i) {
+		vkDestroyFramebuffer(context.device, vk_imgui_framebuffers[i], nullptr);
+	}
+	vkDestroyRenderPass(context.device, vk_imgui_render_pass, nullptr);
+	vkDestroyDescriptorPool(context.device, vk_imgui_descriptor_pool, nullptr);
+
+	vkDestroyCommandPool(context.device, vk_command_pool, nullptr);
+
+	vkDestroyFence(context.device, vk_fence_frame_in_flight, nullptr);
+	for (size_t i = 0, n = vk_swapchain_images.size(); i < n; ++i) {
+		vkDestroySemaphore(context.device, vk_semaphores_image_finished[i], nullptr);
+	}
+	vkDestroySemaphore(context.device, vk_semaphore_image_available, nullptr);
+
+	for (size_t i = 0, n = vk_swapchain_images.size(); i < n; ++i) {
+		vkDestroyFramebuffer(context.device, vk_framebuffers[i], nullptr);
+	}
+	vkDestroyRenderPass(context.device, context.render_pass, nullptr);
+
+	vkDestroyImageView(context.device, vk_image_view_depth_buffer, nullptr);
+	vmaDestroyImage(context.allocator, vk_image_depth_buffer, vma_allocation_depth_buffer);
+
+	for (size_t i = 0, n = vk_swapchain_images.size(); i < n; ++i) {
+		vkDestroyImageView(context.device, vk_swapchain_image_views[i], nullptr);
+	}
+	vkDestroySwapchainKHR(context.device, vk_swapchain, nullptr);
+
+	vmaDestroyAllocator(context.allocator);
+
+	vkDestroyDevice(context.device, nullptr);
+
+	vkDestroySurfaceKHR(vk_instance, vk_surface, nullptr);
+	vkDestroyInstance(vk_instance, nullptr);
+}
+
+void resize(uint32_t width, uint32_t height) {
+	if (width == 0 || height == 0) {
+		return;
+	}
+
+	vk_swapchain_resize_width = width;
+	vk_swapchain_resize_height = height;
+
+	vk_swapchain_resize_require = true;
+}
+
+FrameData prepare() {
+	vkWaitForFences(context.device, 1, &vk_fence_frame_in_flight, VK_TRUE, UINT64_MAX);
+
+retry_acquire:
+	switch (vkAcquireNextImageKHR(context.device, vk_swapchain, UINT64_MAX,
+								  vk_semaphore_image_available, VK_NULL_HANDLE,
+								  &vk_swapchain_current_image)) {
+	case VK_SUCCESS:
+		break;
+
+	case VK_ERROR_OUT_OF_DATE_KHR:
+		rebuildSwapchain(vk_swapchain_resize_width, vk_swapchain_resize_height);
+		goto retry_acquire;
+
+	case VK_SUBOPTIMAL_KHR:
+		std::cerr << "Swapchain is suboptimal for rendering!\n";
+		break;
+
+	default:
+		std::cerr << "Failed to present Vulkan swapchain image\n";
+		return {};
+	}
+
+	vkResetFences(context.device, 1, &vk_fence_frame_in_flight);
+
+	return {
+		.framebuffer = vk_framebuffers[vk_swapchain_current_image],
+		.command_buffer = vk_command_buffer,
+	};
+}
+
+void submitAndPresent() {
+	drawImGUI();
+
+	const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	const VkCommandBuffer command_buffers[] = {
+		vk_command_buffer,
+		vk_imgui_command_buffer,
+	};
+
+	const VkSubmitInfo submit = {
+		.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+		.waitSemaphoreCount = 1,
+		.pWaitSemaphores = &vk_semaphore_image_available,
+		.pWaitDstStageMask = &stage,
+		.commandBufferCount = sizeof(command_buffers) / sizeof(command_buffers[0]),
+		.pCommandBuffers = command_buffers,
+		.signalSemaphoreCount = 1,
+		.pSignalSemaphores = &vk_semaphores_image_finished[vk_swapchain_current_image],
+	};
+
+	vkQueueSubmit(context.graphics_queue, 1, &submit, vk_fence_frame_in_flight);
+
+	const VkPresentInfoKHR present = {
+		.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+		.waitSemaphoreCount = 1,
+		.pWaitSemaphores = &vk_semaphores_image_finished[vk_swapchain_current_image],
+		.swapchainCount = 1,
+		.pSwapchains = &vk_swapchain,
+		.pImageIndices = &vk_swapchain_current_image,
+	};
+
+	VkResult result = vkQueuePresentKHR(context.graphics_queue, &present);
+	if (result == VK_ERROR_OUT_OF_DATE_KHR ||
+	    result == VK_SUBOPTIMAL_KHR ||
+	    vk_swapchain_resize_require) {
+		rebuildSwapchain(vk_swapchain_resize_width, vk_swapchain_resize_height);
+	} else if (result != VK_SUCCESS) {
+		std::cerr << "Failed to present Vulkan swapchain image\n";
+	}
+}
+
+} // namespace graphics::internal
+</file>
+
+<file path="source/graphics_internal.hpp">
+#pragma once
+
+#include <cstdint>
+
+#include <vulkan/vulkan_core.h>
+
+#include <vk_mem_alloc.h>
+
+struct GLFWwindow;
+
+namespace graphics::internal {
+
+struct Context {
+	VkPhysicalDevice physical_device;
+	VkDevice device;
+
+	VmaAllocator allocator;
+
+	VkQueue graphics_queue;
+	uint32_t graphics_queue_index;
+
+	VkFormat swapchain_format;
+	VkExtent2D swapchain_extent;
+
+	VkRenderPass render_pass;
+};
+
+struct FrameData {
+	VkFramebuffer framebuffer;
+	VkCommandBuffer command_buffer;
+};
+
+extern Context context;
+
+bool initialize(GLFWwindow* const window);
+void shutdown();
+
+void resize(uint32_t width, uint32_t height);
+
+FrameData prepare();
+void submitAndPresent();
+
+} // namespace graphics::internal
+</file>
+
+<file path="source/main.cpp">
+#include <cstdint>
+#include <climits>
+
+#include <iostream>
+
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+
+#include <imgui.h>
+#include <backends/imgui_impl_glfw.h>
+
+#include "graphics_internal.hpp"
+#include "application.hpp"
+
+namespace {
+
+constexpr int32_t default_window_width = 1280;
+constexpr int32_t default_window_height = 720;
+
+constexpr char default_window_title[] = "Vulkan Starter App";
+
+GLFWwindow* glfw_window;
+
+} // namespace
+
+int main() {
+	int status = EXIT_SUCCESS;
+
+	if (!glfwInit()) {
+		std::cerr << "Failed to initialize GLFW\n";
+		return EXIT_FAILURE;
+	}
+
+	glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+
+	glfw_window = glfwCreateWindow(default_window_width, default_window_height,
+	                               default_window_title, nullptr, nullptr);
+	if (glfw_window == nullptr) {
+		status = EXIT_FAILURE;
+		goto err_null_window;
+	}
+
+	glfwSetFramebufferSizeCallback(glfw_window, [](GLFWwindow*, int width, int height){
+		if (width == 0 || height == 0) {
+			return;
+		}
+
+		graphics::internal::resize(width, height);
+	});
+
+	if (ImGui::CreateContext() == nullptr) {
+		std::cerr << "Failed to create ImGUI context\n";
+		status = EXIT_FAILURE;
+		goto err_imgui_init;
+	}
+
+	if (!ImGui_ImplGlfw_InitForVulkan(glfw_window, true)) {
+		std::cerr << "Failed to initialize ImGUI GLFW backend for Vulkan renderer\n";
+		status = EXIT_FAILURE;
+		goto err_imgui_glfw_init;
+	}
+
+	if (!graphics::internal::initialize(glfw_window)) {
+		std::cerr << "Failed to initialize graphics\n";
+		status = EXIT_FAILURE;
+		goto err_graphics_init;
+	}
+
+	if (!application::initialize()) {
+		std::cerr << "Failed to initialize application\n";
+		status = EXIT_FAILURE;
+		goto err_application_init;
+	}
+
+	while (!glfwWindowShouldClose(glfw_window)) {
+		const double time = glfwGetTime();
+
+		glfwPollEvents();
+		ImGui_ImplGlfw_NewFrame();
+
+		ImGui::NewFrame();
+		application::update(time);
+		ImGui::Render();
+
+		graphics::internal::FrameData fd = graphics::internal::prepare();
+		application::render(fd);
+		graphics::internal::submitAndPresent();
+	}
+
+	application::shutdown();
+err_application_init:
+	graphics::internal::shutdown();
+err_graphics_init:
+	ImGui_ImplGlfw_Shutdown();
+err_imgui_glfw_init:
+	ImGui::DestroyContext();
+err_imgui_init:
+	glfwDestroyWindow(glfw_window);
+err_null_window:
+	glfwTerminate();
+
+	return 0;
+}
+</file>
+
+<file path="CMakeLists.txt">
+cmake_minimum_required(VERSION 3.20)
+include(FetchContent)
+
+project(vulkan-starter-app LANGUAGES C CXX)
+
+add_executable(${PROJECT_NAME} source/main.cpp source/graphics_internal.cpp source/application.cpp)
+
+if(LINUX)
+	target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+elseif(APPLE)
+	target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+elseif(WIN32)
+	if(MSVC)
+		target_compile_options(${PROJECT_NAME} PRIVATE /W4 /wd4201)
+		target_link_options(${PROJECT_NAME} PRIVATE /subsystem:windows /entry:mainCRTStartup)
+	else()
+		target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+		target_link_options(${PROJECT_NAME} PRIVATE -mwindows)
+	endif()
+	target_compile_definitions(${PROJECT_NAME} PRIVATE -D_USE_MATH_DEFINES)
+else()
+	message(FATAL_ERROR "${CMAKE_SYSTEM_NAME} is not supported")
+endif()
+
+set_target_properties(${PROJECT_NAME} PROPERTIES CXX_STANDARD_REQUIRED TRUE CXX_STANDARD 20)
+
+FetchContent_Declare(
+	glfw
+	GIT_REPOSITORY https://github.com/glfw/glfw.git
+	GIT_TAG 3.5.1
+)
+
+FetchContent_Declare(
+	vk-bootstrap
+	GIT_REPOSITORY https://github.com/charles-lunarg/vk-bootstrap.git
+	GIT_TAG v1.4.321
+)
+
+FetchContent_Declare(
+	VulkanMemoryAllocator
+	GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+	GIT_TAG v3.4.0
+)
+
+FetchContent_Declare(
+	imgui
+	GIT_REPOSITORY https://github.com/ocornut/imgui.git
+	GIT_TAG v1.92.9
+)
+
+find_package(Vulkan REQUIRED)
+
+set(GLFW_LIBRARY_TYPE STATIC)
+set(GLFW_BUILD_EXAMPLES OFF)
+set(GLFW_BUILD_TESTS OFF)
+set(GLFW_BUILD_DOCS OFF)
+
+FetchContent_MakeAvailable(
+	glfw
+	vk-bootstrap
+	VulkanMemoryAllocator
+	imgui
+)
+
+target_link_libraries(${PROJECT_NAME} PRIVATE
+	glfw
+	Vulkan::Vulkan
+	vk-bootstrap::vk-bootstrap
+	GPUOpen::VulkanMemoryAllocator
+)
+
+target_include_directories(${PROJECT_NAME} PRIVATE ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_sources(${PROJECT_NAME} PRIVATE
+	${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+	${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
+	${imgui_SOURCE_DIR}/imgui.cpp
+	${imgui_SOURCE_DIR}/imgui_draw.cpp
+	${imgui_SOURCE_DIR}/imgui_tables.cpp
+	${imgui_SOURCE_DIR}/imgui_widgets.cpp
+	${imgui_SOURCE_DIR}/imgui_demo.cpp
+)
+
+# Compile shaders
+find_program(GLSLC_FOUND glslc)
+if(GLSLC_FOUND)
+	set(_SHADER_BINARIES)
+
+	macro(compile_shader SHADER_FILE)
+		set(SHADER_SOURCE ${CMAKE_SOURCE_DIR}/shaders/${SHADER_FILE})
+		set(SHADER_BINARY ${SHADER_FILE}.spv)
+		set(SHADER_BINARY_PATH ${CMAKE_SOURCE_DIR}/shaders/${SHADER_BINARY})
+
+		add_custom_command(
+			OUTPUT ${SHADER_BINARY_PATH}
+			COMMAND glslc ${SHADER_SOURCE} -o ${SHADER_BINARY_PATH}
+			DEPENDS ${SHADER_SOURCE}
+			COMMENT "Compiling ${SHADER_FILE} shader"
+		)
+
+		list(APPEND _SHADER_BINARIES ${SHADER_BINARY_PATH})
+	endmacro()
+
+	# To compile shader file, use compile_shader function with a file name
+	# of a shader inside shaders directory. See example below:
+
+	# compile_shader(example.vert)
+	# compile_shader(example.frag)
+
+	add_custom_target(shaders DEPENDS ${_SHADER_BINARIES})
+	add_dependencies(${PROJECT_NAME} shaders)
+endif()
+</file>
+
+<file path="CMakePresets.json">
+{
+	"version": 2,
+	"configurePresets": [
+		{
+			"name": "common",
+			"hidden": true,
+			"generator": "Ninja",
+			"cacheVariables": {}
+		},
+		{
+			"name": "debug",
+			"inherits": "common",
+			"binaryDir": "build-debug",
+			"cacheVariables": {
+				"CMAKE_BUILD_TYPE": "Debug"
+			}
+		},
+		{
+			"name": "release",
+			"inherits": "common",
+			"binaryDir": "build-release",
+			"cacheVariables": {
+				"CMAKE_BUILD_TYPE": "Release"
+			}
+		},
+		{
+			"name": "msvc-debug",
+			"inherits": "debug",
+			"generator": "Visual Studio 17 2022"
+		},
+		{
+			"name": "msvc-release",
+			"inherits": "release",
+			"generator": "Visual Studio 17 2022"
+		},
+		{
+			"name": "mingw-debug",
+			"inherits": "debug",
+			"generator": "MinGW Makefiles"
+		},
+		{
+			"name": "mingw-release",
+			"inherits": "release",
+			"generator": "MinGW Makefiles"
+		}
+	]
+}
+</file>
+
+<file path="LICENSE">
+Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+</file>
+
+<file path="NOTICE">
+Copyright 2026 Vladimir Bakharev
+</file>
+
+<file path="README.md">
+# 🌋 Vulkan Starter App
+
+## Getting started
+
+You need C++ compiler, Vulkan SDK and CMake installed before you can build this project.
+
+This project uses C++20 standard and thus requires either of those compilers:
+- GCC 10.X
+- Clang 10
+- Microsoft Visual Studio 2019
+
+This is officially tested on *Windows* and *GNU/Linux platforms*, no *macOS* support yet.
+If you have a working macOS solution of this code, consider submitting a PR so others
+can build this example code without a hassle!
+
+<ins>**1. Downloading the repository**</ins>
+
+Start by cloning the repository with `git clone --depth 1 https://github.com/vladeemerr/vulkan-starter-app`
+
+This repository does not contain any submodules, it utilizes CMake's `FetchContent` feature instead.
+
+<ins>**2. Configuring the project**</ins>
+
+Run either one of the CMake lines to download dependencies and configure the project:
+
+```bash
+cmake --preset debug       # for GNU/Linux (GCC/Clang)
+cmake --preset msvc-debug  # for Windows (Visual Studio 2019)
+cmake --preset mingw-debug # for Windows (MinGW)
+```
+
+If you wish to build in `release` mode, change `debug` to `release`.
+
+If changes are made (added/removed files), or if you want to regenerate project files, rerun the command above.
+
+<ins>**3. Building**</ins>
+
+To build the project, use the line below. You are most likely using `debug` preset, so
+the directory that will eventually contain your build files is named `build-debug`.
+
+Likewise for `release` that directory will be named `build-release`
+
+Run one those commands, depending on which preset you chose:
+
+```bash
+cmake --build build-debug --parallel # for debug
+cmake --build build-release --parallel # for release
+```
+
+### Running
+
+`build-*` directory will contain the executable in one of the subdirectories after successful build.
+
+For `msvc-{debug|release}` builds output subdirectory is set to `Debug` or `Release` respectively.
+For other configurations output subdirectory is set to `vulkan-starter-app`.
+
+**Make sure your working directory is set to the project root!**
+Project root is where this README file resides. Otherwise, the
+code responsible for loading shaders or other resources from files will fail,
+because relative paths are used.
+
+### Compiling shaders
+
+`CMakeLists.txt` has a build recipe for compiling shader files
+along with an application. Look for a comment in this file to see
+how to compile your shaders.
+</file>
+
+<file path="source/application.cpp">
+#include "application.hpp"
+
+#include <imgui.h>
+
+namespace application {
+
+bool initialize() {
+	return true;
+}
+
+void shutdown() {
+	auto& context = graphics::internal::context;
+	vkQueueWaitIdle(context.graphics_queue);
+}
+
+void update([[maybe_unused]] double time) {
+	ImGui::ShowDemoWindow();
+}
+
+void render(const graphics::internal::FrameData& fd) {
+	auto& context = graphics::internal::context;
+
+	// The primary command buffer is submitted once per frame. Reset and record it
+	// before submission; submitting an unrecorded buffer repeatedly triggers
+	// MoltenVK's "Command buffer does not support execution more that once" error.
+	if (vkResetCommandBuffer(fd.command_buffer, 0) != VK_SUCCESS) {
+		return;
+	}
+
+	const VkCommandBufferBeginInfo begin_info = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+	};
+
+	if (vkBeginCommandBuffer(fd.command_buffer, &begin_info) != VK_SUCCESS) {
+		return;
+	}
+
+	const VkClearValue clear_values[] = {
+		{ .color = {{0.05f, 0.05f, 0.08f, 1.0f}} },
+		{ .depthStencil = {1.0f, 0} },
+	};
+
+	const VkRenderPassBeginInfo render_pass_begin = {
+		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+		.renderPass = context.render_pass,
+		.framebuffer = fd.framebuffer,
+		.renderArea = { .extent = context.swapchain_extent },
+		.clearValueCount = 2,
+		.pClearValues = clear_values,
+	};
+
+	vkCmdBeginRenderPass(fd.command_buffer, &render_pass_begin, VK_SUBPASS_CONTENTS_INLINE);
+
+	// Record the current laboratory's drawing commands here.
+
+	vkCmdEndRenderPass(fd.command_buffer);
+	vkEndCommandBuffer(fd.command_buffer);
+}
+
+} // namespace application
+</file>
+
+<file path=".gitignore">
+build-*/
+build/
+shaders/*.spv
+imgui.ini
+</file>
+
+</files>
