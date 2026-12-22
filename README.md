@@ -52,52 +52,15 @@ cmake --build build-release --parallel # for release
 `build-*` directory will contain the executable in one of the subdirectories after successful build.
 
 For `msvc-{debug|release}` builds output subdirectory is set to `Debug` or `Release` respectively.
-With the Ninja presets, the executable is directly inside the build directory.
-For example, run `./build-debug/vulkan-starter-app` from the project root.
-The executable can also be started from a different working directory.
+For other configurations output subdirectory is set to `vulkan-starter-app`.
+
+**Make sure your working directory is set to the project root!**
+Project root is where this README file resides. Otherwise, the
+code responsible for loading shaders or other resources from files will fail,
+because relative paths are used.
 
 ### Compiling shaders
 
-CMake requires `glslc` from the Vulkan SDK. Make it available in `PATH`
-or set `VULKAN_SDK` before configuring. CMake compiles the shaders into the
-build directory, so keep that directory in place when running the executable.
-
-### Scene controls
-
-The scene shows the truncated regular tetrahedron from variant 4 with
-Blinn–Phong lighting. All controls are available in the same ImGui panel.
-
-- **Object rotation** adjusts the angles around X, Y and Z. Automatic rotation
-  starts on launch. Use **Pause rotation** or **Resume rotation** to control
-  playback, and **Spin speed** to set its speed and direction. **Reset
-  orientation** clears the manual angles and the accumulated rotation.
-  The arrow keys also rotate the object.
-- **Camera** controls the position, orientation and perspective field of view.
-  Use **WASD** to move relative to the camera. Hold the **left mouse button**
-  and drag on the scene outside the controls panel to look around.
-  Press **P** to switch between perspective and orthographic projection.
-- **Material** controls the specular highlight. Use **Directional and ambient
-  light** to adjust how the object is lit while it rotates.
-
-### Lab 3 — Texture mapping
-
-`textures/albedo.png` (Rabbit), `textures/checker.png` and `textures/marble.png`
-are loaded at startup. Choose the active material with **Albedo texture** in the
-**Material** section. CMake copies these files into the build directory.
-The bundled [stb_image](https://raw.githubusercontent.com/nothings/stb/f0569113c93ad095470c54bf34a17b36646bbbb5/stb_image.h)
-decoder reads the PNG.
-UV coordinates are projected onto the plane of each face and scaled uniformly
-to fit the image. The sampled color supplies the ambient and diffuse terms of
-Blinn–Phong shading.
-
-The vertex buffer, index buffer, and texture use device-local Vulkan memory.
-They are uploaded once through a staging buffer. Each texture has a descriptor
-set binding the shared dynamic uniform buffer and its own combined image sampler.
-The dynamic offset is zero for the single model.
-
-Enable **Animated texture sampling** to mix two samples of the same image with
-different UV coordinates, moving waves, and time-dependent color modulation.
-The **Play texture animation** toggle pauses the effect independently of object
-rotation. Speed, strength, and texture scale are adjustable. The fragment shader
-receives the effect flag and its parameters through push constants. With the
-effect disabled, it samples the selected texture once with the original UVs.
+`CMakeLists.txt` has a build recipe for compiling shader files
+along with an application. Look for a comment in this file to see
+how to compile your shaders.

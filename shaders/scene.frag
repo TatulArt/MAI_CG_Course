@@ -8,21 +8,25 @@ layout(location = 0) out vec4 outColor;
 layout(set = 0, binding = 0, std140) uniform Lighting {
     mat4 viewProjection;
     mat4 model;
+    mat4 lightViewProjection;
     vec4 cameraPosition;
     vec4 cameraForward; // w is 1 for orthographic projection.
     vec4 ambient; // w is ambient intensity.
     vec4 lightDirection; // xyz points in the direction the light travels.
     vec4 lightColor; // w is directional intensity.
     vec4 specular; // rgb includes the specular strength, w is shininess.
+    vec4 shadowParams;
 } lighting;
 
 layout(set = 0, binding = 1) uniform sampler2D albedoTexture;
+layout(set = 0, binding = 2) uniform sampler2DShadow shadowMap;
 
 layout(push_constant) uniform Sampling {
     float time;
     float strength;
     float scale;
     uint enabled;
+    uint isFloor;
 } sampling;
 
 vec3 sampleAlbedo() {
@@ -48,8 +52,19 @@ vec3 unitVector(vec3 value) {
     return value * inversesqrt(max(dot(value, value), 1e-12));
 }
 
+float shadowVisibility() {
+    vec4 clip = lighting.lightViewProjection * vec4(worldPosition, 1.0);
+    vec3 projected = clip.xyz / clip.w;
+    vec2 shadowUV = projected.xy * 0.5 + 0.5;
+    if (any(lessThan(shadowUV, vec2(0.0))) || any(greaterThan(shadowUV, vec2(1.0))) ||
+        projected.z < 0.0 || projected.z > 1.0) {
+        return 1.0;
+    }
+    return texture(shadowMap, vec3(shadowUV, projected.z - lighting.shadowParams.x));
+}
+
 void main() {
-    vec3 albedo = sampleAlbedo();
+    vec3 albedo = sampling.isFloor != 0u ? vec3(0.55, 0.55, 0.55) : sampleAlbedo();
     vec3 normal = normalize(worldNormal);
     vec3 lightDir = -lighting.lightDirection.xyz;
     vec3 viewDir = lighting.cameraForward.w != 0.0
@@ -65,5 +80,5 @@ void main() {
     vec3 ambient = albedo * lighting.ambient.rgb * lighting.ambient.w;
     vec3 radiance = lighting.lightColor.rgb * lighting.lightColor.w;
     vec3 direct = radiance * (albedo * diffuse + lighting.specular.rgb * highlight);
-    outColor = vec4(ambient + direct, 1.0);
+    outColor = vec4(ambient + shadowVisibility() * direct, 1.0);
 }

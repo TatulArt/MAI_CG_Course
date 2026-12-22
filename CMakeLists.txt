@@ -108,6 +108,7 @@ endmacro()
 
 compile_shader(scene.vert)
 compile_shader(scene.frag)
+compile_shader(shadow.vert)
 add_custom_target(shaders DEPENDS ${SHADER_BINARIES})
 add_dependencies(${PROJECT_NAME} shaders)
 target_compile_definitions(${PROJECT_NAME} PRIVATE SCENE_SHADER_DIR="${SHADER_OUTPUT_DIR}")
