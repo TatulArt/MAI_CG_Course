@@ -332,7 +332,6 @@ void buildTruncatedTetrahedron(
 		Vec3{-1.0f, -1.0f,  1.0f},
 	};
 
-	// Each directed edge contributes the cut point nearest its starting corner.
 	std::array<std::array<uint32_t, 4>, 4> cut_indices{};
 	std::array<Vec3, 12> positions{};
 	uint32_t cut_count = 0;
@@ -347,10 +346,10 @@ void buildTruncatedTetrahedron(
 		}
 	}
 
-	// Each cut forms a triangular face.
 	for (size_t corner = 0; corner < tet.size(); ++corner) {
 		std::array<uint32_t, 3> tri{};
 		size_t vertex = 0;
+
 		for (size_t other = 0; other < tet.size(); ++other) {
 			if (corner != other) {
 				tri[vertex++] = cut_indices[corner][other];
